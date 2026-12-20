@@ -67,6 +67,18 @@ and Grafana cannot: speed, pedals, lap times, tyre slip, a grip circle and a tra
 At most 8 pages can stream at once. Each connection has its own thread, so an open page
 never delays `/metrics` or `/healthz`.
 
+### Web dashboard (`web/`)
+
+A Next.js + shadcn/ui dashboard shows the same stream with more detail. It runs as its own
+container, `ghcr.io/perdurance/kartkraft-coach-web`, on port 3000, and proxies `/api/live` and
+`/api/map` to the recorder named by `RECORDER_URL` (default `http://localhost:9105`), so the
+browser talks to one origin only. `/api/healthz` answers without the recorder. With a
+read-only root filesystem, mount writable volumes on `/tmp` and `/app/.next/cache`.
+
+```sh
+cd web && pnpm install && RECORDER_URL=http://127.0.0.1:9105 pnpm dev
+```
+
 ## Live metrics
 
 With `--metrics`, `record` serves gauges prefixed `kartkraft_` (speed, pedals, steering, g-force
