@@ -36,8 +36,9 @@ track position, and compares them corner by corner.
    .\kartkraft-coach.exe record
    ```
 
-   It prints `first packet received` once the game sends data, then one line per lap. Stop it
-   with Ctrl-C. The session is in `sessions\session-<date>-<time>.kkraw`.
+   It prints `session started` once the game sends data, then one line per lap. A minute
+   without packets ends the session. Stop it with Ctrl-C. Then `.\kartkraft-coach.exe report sessions`
+   reports the newest session.
 
 ## Container image
 
@@ -48,15 +49,16 @@ game's UDP output to port 5000. The image has no shell.
 
 ```sh
 docker run -p 5000:5000/udp -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach
-docker run --rm -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach report /data/<session>.kkraw
+docker run --rm -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach report /data
 ```
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `record [--bind 0.0.0.0:5000] [--out sessions]` | Save every packet to a new session file. |
-| `report <session> [--out report.md]` | Write the coaching report as Markdown. |
+| `record [--bind 0.0.0.0:5000] [--out sessions] [--idle-secs 60]` | Save every packet; a pause of `--idle-secs` closes the session file and the next packet starts a new one. |
+| `list [dir]` | List the session files, oldest first. |
+| `report <session or dir> [--out report.md]` | Write the coaching report as Markdown; a folder means its newest session. |
 | `csv <session> --out laps.csv` | Every complete lap, resampled by track position. |
 | `dump <session> [--count 3]` | Print the first decoded packets, to check what the game sends. |
 | `simulate [--to 127.0.0.1:5000] [--laps 5]` | Send synthetic laps, to test without the game. |

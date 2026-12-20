@@ -2,6 +2,7 @@ mod analysis;
 mod frame;
 mod laps;
 mod rawlog;
+mod recorder;
 mod simulate;
 
 use anyhow::{Context, Result};
@@ -28,9 +29,18 @@ enum Command {
         /// Folder for session files.
         #[arg(long, default_value = "sessions")]
         out: PathBuf,
+        /// Seconds without packets after which the session file is closed.
+        #[arg(long, default_value_t = 60)]
+        idle_secs: u64,
+    },
+    /// List the session files in a folder, oldest first.
+    List {
+        #[arg(default_value = "sessions")]
+        dir: PathBuf,
     },
     /// Write the coaching report for a recorded session.
     Report {
+        /// A session file, or a folder to use its newest session.
         session: PathBuf,
         /// Write to this file instead of the terminal.
         #[arg(long)]
@@ -59,7 +69,18 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Record { bind, out } => record(&bind, &out),
+        Command::Record {
+            bind,
+            out,
+            idle_secs,
+        } => record(&bind, &out, Duration::from_secs(idle_secs)),
+        Command::List { dir } => {
+            for path in sessions(&dir)? {
+                let size = std::fs::metadata(&path)?.len();
+                println!("{}  {:.1} MB", path.display(), size as f64 / 1e6);
+            }
+            Ok(())
+        }
         Command::Report { session, out } => {
             let (laps, track) = load(&session)?;
             let text = analysis::report(&laps, track.as_deref());
@@ -79,7 +100,7 @@ fn main() -> Result<()> {
                 .with_context(|| format!("write {}", out.display()))
         }
         Command::Dump { session, count } => {
-            for p in rawlog::read_all(&session)?.iter().take(count) {
+            for p in rawlog::read_all(&resolve(&session)?)?.iter().take(count) {
                 println!("{} bytes: {:#?}", p.bytes.len(), frame::decode(&p.bytes));
             }
             Ok(())
@@ -103,36 +124,17 @@ fn now_micros() -> u64 {
         .map_or(0, |d| d.as_micros() as u64)
 }
 
-fn record(bind: &str, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!(
-        "session-{}.kkraw",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    ));
-    let mut log = rawlog::Writer::create(&path)?;
+fn record(bind: &str, dir: &Path, idle: Duration) -> Result<()> {
+    let mut rec = recorder::Recorder::new(dir, idle)?;
     let socket = UdpSocket::bind(bind).with_context(|| format!("listen on {bind}"))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
-    println!("listening on {bind}, saving to {}", path.display());
+    println!("listening on {bind}, saving sessions to {}", dir.display());
     let mut buf = [0u8; 65536];
-    let (mut count, mut last_flush, mut lap) = (0u64, Instant::now(), None::<u16>);
     loop {
         match socket.recv_from(&mut buf) {
             Ok((n, _)) if frame::has_identifier(&buf[..n]) => {
-                log.append(now_micros(), &buf[..n])?;
-                count += 1;
-                if count == 1 {
-                    println!("first packet received");
-                }
-                if let Some(d) = frame::decode(&buf[..n]).and_then(|f| f.dash) {
-                    if let Some(done) =
-                        lap.filter(|&l| l >= 1 && l != d.lap_count && d.last_lap > 0.0)
-                    {
-                        println!(
-                            "lap {done} done: {:.3} s (best {:.3} s)",
-                            d.last_lap, d.best_lap
-                        );
-                    }
-                    lap = Some(d.lap_count);
+                for line in rec.packet(Instant::now(), now_micros(), &buf[..n])? {
+                    println!("{line}");
                 }
             }
             Ok(_) => {}
@@ -143,16 +145,37 @@ fn record(bind: &str, dir: &Path) -> Result<()> {
                 ) => {}
             Err(e) => return Err(e.into()),
         }
-        if last_flush.elapsed() >= Duration::from_secs(1) {
-            log.flush()?;
-            last_flush = Instant::now();
+        if let Some(line) = rec.tick(Instant::now())? {
+            println!("{line}");
         }
     }
 }
 
-/// Decodes a session file into complete laps and a title (track name and start time).
+/// Session files in `dir`, oldest first: the names start with the date and time.
+fn sessions(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("read {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "kkraw"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The file itself, or the newest session when `path` is a folder.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    let newest = sessions(path)?
+        .pop()
+        .with_context(|| format!("no sessions in {}", path.display()))?;
+    eprintln!("using {}", newest.display());
+    Ok(newest)
+}
+
 fn load(path: &Path) -> Result<(Vec<laps::Lap>, Option<String>)> {
-    let packets = rawlog::read_all(path)?;
+    let packets = rawlog::read_all(&resolve(path)?)?;
     let started = packets
         .first()
         .and_then(|p| chrono::DateTime::from_timestamp_micros(p.recv_micros as i64));
