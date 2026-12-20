@@ -1,4 +1,5 @@
 mod analysis;
+mod debrief;
 mod frame;
 mod laps;
 mod metrics;
@@ -76,6 +77,16 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         count: usize,
     },
+    /// Send a recorded session to a recorder with its original timing, to see its debrief again.
+    Replay {
+        /// A session file (`.kkraw` or `.kkraw.gz`), or a folder to use its newest session.
+        session: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:5000")]
+        to: String,
+        /// How many times faster than real time to send.
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
+    },
     /// Send synthetic packets, to test the chain without the game.
     Simulate {
         #[arg(long, default_value = "127.0.0.1:5000")]
@@ -138,6 +149,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Replay { session, to, speed } => replay(&session, &to, speed),
         Command::Simulate { to, laps, realtime } => {
             let socket = UdpSocket::bind("0.0.0.0:0")?;
             let packets = simulate::session(laps);
@@ -216,6 +228,32 @@ fn record(
         }
         m.heartbeat(unix_now());
     }
+}
+
+fn replay(session: &Path, to: &str, speed: f64) -> Result<()> {
+    anyhow::ensure!(speed > 0.0, "--speed must be above 0");
+    let packets = rawlog::read_all(&resolve(session)?)?;
+    let first = packets
+        .first()
+        .context("the session has no packets")?
+        .recv_micros;
+    let last = packets.last().map_or(first, |p| p.recv_micros);
+    println!(
+        "sending {} packets ({:.0} s of driving) to {to} at {speed}x",
+        packets.len(),
+        (last - first) as f64 / 1e6
+    );
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    let start = Instant::now();
+    for p in &packets {
+        let due = Duration::from_secs_f64((p.recv_micros - first) as f64 / 1e6 / speed);
+        if let Some(wait) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        socket.send_to(&p.bytes, to)?;
+    }
+    println!("done in {:.0} s", start.elapsed().as_secs_f64());
+    Ok(())
 }
 
 fn import(paths: &[PathBuf], url: &str) -> Result<()> {

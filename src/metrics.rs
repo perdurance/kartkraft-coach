@@ -3,6 +3,7 @@
 //! Live gauges exist only while a session is open, so Prometheus marks them stale when
 //! driving stops instead of showing the last speed forever.
 
+use crate::debrief::Debrief;
 use crate::frame::{Dash, Frame, Motion};
 use crate::view::View;
 use std::fmt::Write as _;
@@ -50,6 +51,7 @@ pub struct Metrics {
     running: Option<LapStats>,
     last_lap: Option<LapStats>,
     view: View,
+    debrief: Debrief,
 }
 
 fn esc(v: &str) -> String {
@@ -71,9 +73,11 @@ impl Metrics {
         if let Some(name) = frame.track.as_ref().and_then(|t| t.name.clone()) {
             if !self.track.is_empty() && self.track != name {
                 self.view.clear();
+                self.debrief.clear();
             }
             self.track = name;
         }
+        self.debrief.push(frame);
         if let Some(m) = &frame.motion {
             self.motion = Some(m.clone());
         }
@@ -117,16 +121,25 @@ impl Metrics {
         self.motion = None;
         self.running = None;
         self.view.pause();
+        self.debrief.pause();
     }
 
     /// The newest values for the live page, as one JSON object.
+    /// `debrief` is a version number; the page fetches `/live/debrief` when it changes.
     pub fn live_json(&self) -> String {
-        self.view.json(
+        let mut o = self.view.json(
             &self.track,
             self.live,
             self.dash.as_ref(),
             self.motion.as_ref(),
-        )
+        );
+        o.pop();
+        let _ = write!(o, ",\"debrief\":{}}}", self.debrief.version());
+        o
+    }
+
+    pub fn debrief_json(&self) -> String {
+        self.debrief.json()
     }
 
     pub fn is_live(&self) -> bool {

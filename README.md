@@ -68,14 +68,19 @@ When driving stops, the page keeps the lap times, the grip outline and the track
 `/live` sends `"paused":true` with the last lap time in `last`. Driving again on the same track
 adds to the same lap list; a different track starts a new one.
 
+- **Lap debrief.** `/live/debrief` compares the newest lap with the best lap of the session,
+  corner by corner, with the same analysis as `report`. It names the corner that lost most to
+  its fastest pass and one change to try there, and gives the limits held so far. Each event
+  on `/live` carries a `debrief` version that goes up when a lap completes.
+
 At most 8 pages can stream at once. Each connection has its own thread, so an open page
 never delays `/metrics` or `/healthz`.
 
 ### Web dashboard (`web/`)
 
 A Next.js + shadcn/ui dashboard shows the same stream with more detail. It runs as its own
-container, `ghcr.io/perdurance/kartkraft-coach-web`, on port 3000, and proxies `/api/live` and
-`/api/map` to the recorder named by `RECORDER_URL` (default `http://localhost:9105`), so the
+container, `ghcr.io/perdurance/kartkraft-coach-web`, on port 3000, and proxies `/api/live`,
+`/api/map` and `/api/debrief` to the recorder named by `RECORDER_URL` (default `http://localhost:9105`), so the
 browser talks to one origin only. `/api/healthz` answers without the recorder. With a
 read-only root filesystem, mount writable volumes on `/tmp` and `/app/.next/cache`.
 
@@ -121,6 +126,14 @@ With `--metrics`, the same port serves the history as JSON (times in seconds, RF
 A track with no laps answers `[]`. A database that cannot be reached answers 503
 `{"error":"database unavailable"}`.
 
+`fixtures/genk-2026-12-20-best-63.884.kkraw.gz` is a real session: seven laps of Karting Genk,
+best 63.884 s, with a spin on lap 3. The tests use it, and it replays into a local recorder:
+
+```sh
+cargo run -- record --bind 127.0.0.1:5000 --metrics 127.0.0.1:9105 &
+cargo run -- replay fixtures/genk-2026-12-20-best-63.884.kkraw.gz --speed 10
+```
+
 ## Live metrics
 
 With `--metrics`, `record` serves gauges prefixed `kartkraft_` (speed, pedals, steering, g-force
@@ -141,6 +154,7 @@ instead of showing the last speed forever. Prometheus samples; it does not strea
 | `report <session or dir> [--out report.md]` | Write the coaching report as Markdown; a folder means its newest session. |
 | `csv <session> --out laps.csv` | Every complete lap, resampled by track position. |
 | `dump <session> [--count 3]` | Print the first decoded packets, to check what the game sends. |
+| `replay <session> [--to 127.0.0.1:5000] [--speed 1]` | Send a recorded session (`.kkraw` or `.kkraw.gz`) with its original timing, to see its debrief again. Sent to a recorder with a database, its laps are stored a second time. |
 | `simulate [--to 127.0.0.1:5000] [--laps 5] [--realtime]` | Send synthetic laps, to test without the game; `--realtime` sends at 60 packets a second. |
 
 ## Limits

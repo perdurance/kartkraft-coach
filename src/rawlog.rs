@@ -4,6 +4,7 @@
 //! `u32` length (LE), and the payload bytes.
 
 use anyhow::{Context, Result, bail};
+use flate2::read::GzDecoder;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::Path;
@@ -40,9 +41,17 @@ impl Writer {
 }
 
 /// Reads every complete record; a record cut short by a crash is dropped.
+/// A path ending in `.gz` is read through gzip, so stored fixtures need no unpacking.
 pub fn read_all(path: &Path) -> Result<Vec<Packet>> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut input = BufReader::new(file);
+    if path.extension().is_some_and(|x| x == "gz") {
+        read_from(BufReader::new(GzDecoder::new(file)), path)
+    } else {
+        read_from(BufReader::new(file), path)
+    }
+}
+
+fn read_from(mut input: impl Read, path: &Path) -> Result<Vec<Packet>> {
     let mut magic = [0u8; MAGIC.len()];
     input.read_exact(&mut magic).context("read header")?;
     if magic != MAGIC {

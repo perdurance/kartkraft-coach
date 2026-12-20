@@ -3,3 +3,4 @@ sessions
 *.kkraw
 .git
 web
+fixtures

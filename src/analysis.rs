@@ -9,6 +9,7 @@ const BRAKE_ON: f32 = 0.1;
 const LIFT_BELOW: f32 = 0.5;
 const THROTTLE_FULL: f32 = 0.9;
 const MIN_CORNER_DROP: f32 = 2.0;
+const G_SMOOTH_BINS: usize = 2;
 
 /// A lap resampled onto `BINS` equal steps of track position.
 #[derive(Clone, Debug)]
@@ -157,12 +158,16 @@ impl Trace {
         })
     }
 
-    fn combined_g(&self, i: usize) -> f32 {
-        self.lat_g[i].hypot(self.lon_g[i])
+    /// Combined g averaged over 5 bins (about 12 m), so one-frame kerb spikes do not count as grip.
+    pub fn smooth_g(&self) -> Vec<f32> {
+        let g: Vec<f32> = (0..self.lat_g.len())
+            .map(|i| self.lat_g[i].hypot(self.lon_g[i]))
+            .collect();
+        smooth(&g, G_SMOOTH_BINS)
     }
 }
 
-fn smooth(v: &[f32], half: usize) -> Vec<f32> {
+pub fn smooth(v: &[f32], half: usize) -> Vec<f32> {
     (0..v.len())
         .map(|i| {
             let (a, b) = (i.saturating_sub(half), (i + half + 1).min(v.len()));
@@ -241,15 +246,19 @@ pub struct Pass {
     /// Metres before the apex where the brake (or a lift) started; `None` = flat out.
     pub brake_before_m: Option<f32>,
     pub brake_used: bool,
+    /// Highest brake pedal from 0 to 1 between the corner start and the apex.
+    pub max_brake: f32,
     /// Metres after the apex to full throttle.
     pub throttle_after_m: Option<f32>,
     pub peak_g: f32,
+    /// m/s at the end of the corner span, where the next straight starts.
+    pub exit_speed: f32,
     pub slip_front: f32,
     pub slip_rear: f32,
     pub off_track: bool,
 }
 
-fn pass(trace: &Trace, c: &Corner, metres_per_bin: f32) -> Pass {
+fn pass(trace: &Trace, smooth_g: &[f32], c: &Corner, metres_per_bin: f32) -> Pass {
     let apex = argmin(&trace.speed, c.start, c.end + 1);
     let brake = (c.start..=apex).find(|&i| trace.brake[i] > BRAKE_ON);
     let lift = (c.start..=apex).find(|&i| trace.throttle[i] < LIFT_BELOW);
@@ -268,10 +277,16 @@ fn pass(trace: &Trace, c: &Corner, metres_per_bin: f32) -> Pass {
         min_speed: trace.speed[apex],
         brake_before_m: entry.map(|i| (apex - i) as f32 * metres_per_bin),
         brake_used: brake.is_some(),
-        throttle_after_m: exit.map(|i| (i - apex) as f32 * metres_per_bin),
-        peak_g: (c.start..=c.end)
-            .map(|i| trace.combined_g(i))
+        max_brake: trace.brake[c.start..=apex]
+            .iter()
+            .copied()
             .fold(0.0, f32::max),
+        throttle_after_m: exit.map(|i| (i - apex) as f32 * metres_per_bin),
+        peak_g: smooth_g[c.start..=c.end]
+            .iter()
+            .copied()
+            .fold(0.0, f32::max),
+        exit_speed: trace.speed[c.end],
         slip_front: near(&trace.slip_front),
         slip_rear: near(&trace.slip_rear),
         off_track: trace.off_track[c.start..=c.end].iter().any(|&o| o),
@@ -291,6 +306,51 @@ fn median(mut v: Vec<f32>) -> f32 {
     if v.is_empty() { 0.0 } else { v[v.len() / 2] }
 }
 
+/// The corners of the best lap and every lap's pass through each of them.
+///
+/// `passes[corner][lap]` follows the order of `traces`; laps are found by index, not by
+/// number, because the game can restart its lap counter inside one session.
+pub struct Analysis {
+    pub best: usize,
+    pub metres_per_bin: f32,
+    pub corners: Vec<Corner>,
+    pub passes: Vec<Vec<Pass>>,
+}
+
+impl Analysis {
+    /// `None` when there is no lap to compare.
+    pub fn new(traces: &[Trace]) -> Option<Self> {
+        let best = (0..traces.len()).min_by(|&a, &b| traces[a].time.total_cmp(&traces[b].time))?;
+        let metres_per_bin = traces[best].length_m / (BINS - 1) as f32;
+        let corners = corners(&traces[best]);
+        let g: Vec<Vec<f32>> = traces.iter().map(Trace::smooth_g).collect();
+        let passes = corners
+            .iter()
+            .map(|c| {
+                traces
+                    .iter()
+                    .zip(&g)
+                    .map(|(t, g)| pass(t, g, c, metres_per_bin))
+                    .collect()
+            })
+            .collect();
+        Some(Self {
+            best,
+            metres_per_bin,
+            corners,
+            passes,
+        })
+    }
+
+    /// Best lap time minus the sum of the fastest pass through each corner.
+    pub fn ideal_gain(&self) -> f32 {
+        self.passes
+            .iter()
+            .map(|p| p[self.best].time - p.iter().map(|x| x.time).fold(f32::MAX, f32::min))
+            .sum()
+    }
+}
+
 /// Builds the Markdown coaching report for one session.
 pub fn report(laps: &[Lap], track: Option<&str>) -> String {
     let mut out = String::new();
@@ -299,19 +359,15 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
     if let Some(name) = track {
         let _ = writeln!(out, "Session: **{name}**\n");
     }
-    let Some(best) = traces.iter().min_by(|a, b| a.time.total_cmp(&b.time)) else {
+    let Some(a) = Analysis::new(&traces) else {
         let _ = writeln!(
             out,
             "No complete laps found. Drive at least two full laps after the first line."
         );
         return out;
     };
-    let metres_per_bin = best.length_m / (BINS - 1) as f32;
-    let corners = corners(best);
-    let passes: Vec<Vec<Pass>> = corners
-        .iter()
-        .map(|c| traces.iter().map(|t| pass(t, c, metres_per_bin)).collect())
-        .collect();
+    let best = &traces[a.best];
+    let (metres_per_bin, corners, passes) = (a.metres_per_bin, &a.corners, &a.passes);
 
     let _ = writeln!(
         out,
@@ -329,16 +385,7 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
         );
     }
 
-    let gain: f32 = passes
-        .iter()
-        .map(|p| {
-            let on_best = p
-                .iter()
-                .find(|x| x.lap == best.number)
-                .map_or(0.0, |x| x.time);
-            on_best - p.iter().map(|x| x.time).fold(f32::MAX, f32::min)
-        })
-        .sum();
+    let gain = a.ideal_gain();
     let ideal_sum_ok = !passes.is_empty() && traces.len() > 1;
     let _ = writeln!(
         out,
@@ -358,8 +405,8 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
         out,
         "\n## Corners on your best lap\n\nA corner runs from one speed peak to the next. \"Brake point\" is where you braked or lifted, in metres before the slowest point.\n\n| # | At | Min speed | Brake point | Full throttle | Peak g |\n|---:|---:|---:|---:|---:|---:|"
     );
-    for (k, (c, p)) in corners.iter().zip(&passes).enumerate() {
-        let b = p.iter().find(|x| x.lap == best.number).unwrap();
+    for (k, (c, p)) in corners.iter().zip(passes).enumerate() {
+        let b = &p[a.best];
         let brake = match (b.brake_before_m, b.brake_used) {
             (Some(m), true) => format!("brake {m:.0} m"),
             (Some(m), false) => format!("lift {m:.0} m"),
@@ -378,8 +425,8 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
     }
 
     if traces.len() > 1 {
-        coaching(&mut out, &passes);
-        limits(&mut out, &passes);
+        coaching(&mut out, passes);
+        limits(&mut out, passes);
     } else {
         let _ = writeln!(out, "\nDrive more laps to compare corners between laps.");
     }
@@ -452,7 +499,7 @@ fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
 fn limits(out: &mut String, passes: &[Vec<Pass>]) {
     let _ = writeln!(
         out,
-        "## How close to the limit\n\nGrip used: your median peak g in the corner, as a percentage of the highest peak g you reached there in any lap. Under about 90 % means grip is left unused. Slip angles are in degrees, front and rear axle, near the apex. Rear much higher than front means oversteer; front higher means understeer.\n\n| # | Grip used | Best peak g | Slip front | Slip rear | Laps off track |\n|---:|---:|---:|---:|---:|---:|"
+        "## How close to the limit\n\nGrip used: your median peak g in the corner, averaged over about 12 m so that kerb bumps do not count, as a percentage of the highest peak g you reached there in any lap. Under about 90 % means grip is left unused. Slip angles are in degrees, front and rear axle, near the apex. Rear much higher than front means oversteer; front higher means understeer.\n\n| # | Grip used | Best peak g | Slip front | Slip rear | Laps off track |\n|---:|---:|---:|---:|---:|---:|"
     );
     for (k, p) in passes.iter().enumerate() {
         let best_g = p.iter().map(|x| x.peak_g).fold(0.0, f32::max);

@@ -85,6 +85,7 @@ fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>, db: Option<&str>) ->
         match path {
             "/" => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
             "/live/map" => ("200 OK", "application/json", m.map_json()),
+            "/live/debrief" => ("200 OK", "application/json", m.debrief_json()),
             "/metrics" => ("200 OK", "text/plain; version=0.0.4", m.render()),
             "/healthz" if m.healthy(crate::unix_now()) => ("200 OK", "text/plain", "ok\n".into()),
             "/healthz" => (
@@ -109,7 +110,7 @@ fn run(listener: TcpListener, metrics: Arc<Mutex<Metrics>>, db: Option<Arc<str>>
     });
 }
 
-/// Serves `/`, `/live`, `/live/map`, `/metrics`, `/healthz` and `/history/*` on `bind` from
+/// Serves `/`, `/live`, `/live/map`, `/live/debrief`, `/metrics`, `/healthz` and `/history/*` on `bind` from
 /// background threads. `db` is the database URL for the history; `None` answers 503.
 pub fn serve(bind: &str, metrics: Arc<Mutex<Metrics>>, db: Option<&str>) -> Result<()> {
     let listener = TcpListener::bind(bind).with_context(|| format!("web server on {bind}"))?;
@@ -154,6 +155,7 @@ mod tests {
         assert!(get(port, "/metrics").contains("kartkraft_packets_received_total"));
         assert!(get(port, "/").contains("<canvas"));
         assert!(get(port, "/live/map").contains("\"last\":[]"));
+        assert!(get(port, "/live/debrief").ends_with(r#"{"version":0,"laps":0}"#));
         let history = get(port, "/history/tracks");
         assert!(history.starts_with("HTTP/1.1 503"), "{history}");
         assert!(history.ends_with(r#"{"error":"no database"}"#), "{history}");

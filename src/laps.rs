@@ -74,7 +74,8 @@ pub fn split(samples: Vec<Sample>) -> Vec<Lap> {
         let group = &groups[i];
         let next = &groups[i + 1][0].dash;
         let number = group[0].dash.lap_count;
-        if number == 0 || next.lap_count != number + 1 {
+        let previous = groups[i - 1][0].dash.lap_count;
+        if number == 0 || previous + 1 != number || next.lap_count != number + 1 {
             continue;
         }
         let time = if next.last_lap > 0.0 {
@@ -90,6 +91,74 @@ pub fn split(samples: Vec<Sample>) -> Vec<Lap> {
         });
     }
     laps
+}
+
+/// Builds laps one frame at a time, with the same rules as `samples` followed by `split`.
+///
+/// The recorder feeds it live, so the per-lap debrief agrees with the report on the session file.
+#[derive(Default)]
+pub struct LapBuilder {
+    dash: Option<Dash>,
+    motion: Option<Motion>,
+    session: Option<Session>,
+    group: Vec<Sample>,
+    /// The group began where the counter went up by one, so its first sample is the start line.
+    group_bounded: bool,
+}
+
+impl LapBuilder {
+    /// Adds one frame; returns the lap that the frame completes, if any.
+    pub fn push(&mut self, frame: &Frame) -> Option<Lap> {
+        let has_new_data = frame.dash.is_some() || frame.motion.is_some();
+        if let Some(d) = &frame.dash {
+            self.dash = Some(d.clone());
+        }
+        if let Some(m) = &frame.motion {
+            self.motion = Some(m.clone());
+        }
+        if let Some(s) = &frame.session {
+            self.session = Some(s.clone());
+        }
+        let (true, Some(d), Some(m)) = (has_new_data, &self.dash, &self.motion) else {
+            return None;
+        };
+        let sample = Sample {
+            dash: d.clone(),
+            motion: m.clone(),
+            track_pos: self.session.as_ref().and_then(|s| player_track_pos(s, d)),
+        };
+        let Some(first) = self.group.first() else {
+            self.group.push(sample);
+            return None;
+        };
+        if first.dash.lap_count == sample.dash.lap_count {
+            self.group.push(sample);
+            return None;
+        }
+        let number = first.dash.lap_count;
+        let next = sample.dash.clone();
+        let group = std::mem::replace(&mut self.group, vec![sample]);
+        let bounded = std::mem::replace(&mut self.group_bounded, next.lap_count == number + 1);
+        if !bounded || number == 0 || next.lap_count != number + 1 {
+            return None;
+        }
+        let time = if next.last_lap > 0.0 {
+            next.last_lap
+        } else {
+            group.last().map_or(0.0, |s| s.dash.current_lap)
+        };
+        Some(Lap {
+            number,
+            time,
+            game_best: (next.best_lap > 0.0).then_some(next.best_lap),
+            samples: group,
+        })
+    }
+
+    /// Forgets everything, as when a new session file starts after a pause.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +231,54 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].track_pos, Some(0.4));
         assert_eq!(out[1].dash.current_lap, 2.0);
+    }
+
+    #[test]
+    fn the_live_builder_finds_the_same_laps_as_split() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/genk-2026-12-20-best-63.884.kkraw.gz");
+        let frames: Vec<Frame> = crate::rawlog::read_all(&path)
+            .unwrap()
+            .iter()
+            .filter_map(|p| crate::frame::decode(&p.bytes))
+            .collect();
+        let mut builder = LapBuilder::default();
+        let live: Vec<Lap> = frames.iter().filter_map(|f| builder.push(f)).collect();
+        let batch = split(samples(frames));
+        let key = |laps: &[Lap]| {
+            laps.iter()
+                .map(|l| (l.number, l.time, l.samples.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(batch.len(), 7);
+        assert_eq!(key(&live), key(&batch));
+    }
+
+    #[test]
+    fn a_jump_in_the_lap_counter_starts_no_lap() {
+        let mut s = Vec::new();
+        for (lap, last) in [(1, 0.0), (2, 41.5), (5, 40.0), (6, 39.0), (7, 38.0)] {
+            for t in 0..3 {
+                s.push(Sample {
+                    dash: dash(lap, t as f32, last),
+                    motion: motion(),
+                    track_pos: None,
+                });
+            }
+        }
+        let frames: Vec<Frame> = s
+            .iter()
+            .map(|x| frame(Some(x.dash.clone()), Some(x.motion.clone()), None))
+            .collect();
+        let mut builder = LapBuilder::default();
+        let live: Vec<u16> = frames
+            .iter()
+            .filter_map(|f| builder.push(f))
+            .map(|l| l.number)
+            .collect();
+        let batch: Vec<u16> = split(s).iter().map(|l| l.number).collect();
+        assert_eq!(batch, vec![6]);
+        assert_eq!(live, batch);
     }
 
     #[test]
