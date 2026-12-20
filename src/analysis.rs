@@ -1,0 +1,470 @@
+//! Compares laps by position on track and writes a coaching report in Markdown.
+
+use crate::laps::Lap;
+use std::fmt::Write;
+
+const BINS: usize = 500;
+const G: f32 = 9.81;
+const BRAKE_ON: f32 = 0.1;
+const LIFT_BELOW: f32 = 0.5;
+const THROTTLE_FULL: f32 = 0.9;
+const MIN_CORNER_DROP: f32 = 2.0;
+
+/// A lap resampled onto `BINS` equal steps of track position.
+#[derive(Clone, Debug)]
+pub struct Trace {
+    pub number: u16,
+    pub time: f32,
+    pub length_m: f32,
+    pub t: Vec<f32>,
+    pub speed: Vec<f32>,
+    pub throttle: Vec<f32>,
+    pub brake: Vec<f32>,
+    pub lat_g: Vec<f32>,
+    pub lon_g: Vec<f32>,
+    pub slip_front: Vec<f32>,
+    pub slip_rear: Vec<f32>,
+    pub off_track: Vec<bool>,
+}
+
+/// Fraction of lap for each sample: the game's track position if present, else distance.
+fn positions(lap: &Lap) -> (Vec<f32>, f32) {
+    let mut dist = vec![0.0f32; lap.samples.len()];
+    for i in 1..lap.samples.len() {
+        let (a, b) = (&lap.samples[i - 1].dash, &lap.samples[i].dash);
+        let dt = (b.current_lap - a.current_lap).max(0.0);
+        dist[i] = dist[i - 1] + 0.5 * (a.speed + b.speed) * dt;
+    }
+    let length = dist.last().copied().unwrap_or(0.0).max(1.0);
+    let from_game: Option<Vec<f32>> = lap.samples.iter().map(|s| s.track_pos).collect();
+    let mut pos = match from_game {
+        Some(p) => {
+            let early = p.len() / 10;
+            // The first packets of a lap can still report ~0.99 from before the line.
+            p.iter()
+                .enumerate()
+                .map(|(i, &x)| if i < early && x > 0.5 { x - 1.0 } else { x })
+                .collect()
+        }
+        None => dist.iter().map(|d| d / length).collect::<Vec<_>>(),
+    };
+    for i in 1..pos.len() {
+        pos[i] = pos[i].max(pos[i - 1]);
+    }
+    (pos, length)
+}
+
+fn resample(x: &[f32], y: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(BINS);
+    let mut j = 0;
+    for k in 0..BINS {
+        let target = k as f32 / (BINS - 1) as f32;
+        while j + 1 < x.len() && x[j + 1] < target {
+            j += 1;
+        }
+        let v = if j + 1 >= x.len() || target <= x[j] {
+            y[j.min(y.len() - 1)]
+        } else {
+            let span = x[j + 1] - x[j];
+            let w = if span > 0.0 {
+                (target - x[j]) / span
+            } else {
+                0.0
+            };
+            y[j] + w * (y[j + 1] - y[j])
+        };
+        out.push(v);
+    }
+    out
+}
+
+fn mean_abs_slip(wheels: &[crate::frame::Wheel], idx: [usize; 2]) -> f32 {
+    let vals: Vec<f32> = idx
+        .iter()
+        .filter_map(|&i| wheels.get(i))
+        .map(|w| w.slip_angle.abs())
+        .collect();
+    if vals.is_empty() {
+        0.0
+    } else {
+        vals.iter().sum::<f32>() / vals.len() as f32
+    }
+}
+
+impl Trace {
+    pub fn from_lap(lap: &Lap) -> Option<Self> {
+        if lap.samples.len() < 20 {
+            return None;
+        }
+        let (x, length_m) = positions(lap);
+        let col = |f: &dyn Fn(&crate::laps::Sample) -> f32| {
+            resample(&x, &lap.samples.iter().map(f).collect::<Vec<_>>())
+        };
+        Some(Self {
+            number: lap.number,
+            time: lap.time,
+            length_m,
+            t: col(&|s| s.dash.current_lap),
+            speed: col(&|s| s.dash.speed),
+            throttle: col(&|s| s.dash.throttle),
+            brake: col(&|s| s.dash.brake),
+            lat_g: col(&|s| s.motion.accel_y / G),
+            lon_g: col(&|s| s.motion.accel_x / G),
+            // Wheels run clockwise from rear left, so 1 and 2 are the fronts.
+            slip_front: col(&|s| mean_abs_slip(&s.motion.wheels, [1, 2])),
+            slip_rear: col(&|s| mean_abs_slip(&s.motion.wheels, [0, 3])),
+            off_track: col(&|s| {
+                if s.motion
+                    .wheels
+                    .iter()
+                    .filter(|w| w.surface.is_off_track())
+                    .count()
+                    >= 2
+                {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .into_iter()
+            .map(|v| v > 0.5)
+            .collect(),
+        })
+    }
+
+    fn combined_g(&self, i: usize) -> f32 {
+        self.lat_g[i].hypot(self.lon_g[i])
+    }
+}
+
+fn smooth(v: &[f32], half: usize) -> Vec<f32> {
+    (0..v.len())
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(half), (i + half + 1).min(v.len()));
+            v[a..b].iter().sum::<f32>() / (b - a) as f32
+        })
+        .collect()
+}
+
+fn argmax(v: &[f32], a: usize, b: usize) -> usize {
+    (a..b).max_by(|&i, &j| v[i].total_cmp(&v[j])).unwrap_or(a)
+}
+
+fn argmin(v: &[f32], a: usize, b: usize) -> usize {
+    (a..b).min_by(|&i, &j| v[i].total_cmp(&v[j])).unwrap_or(a)
+}
+
+/// A corner on the reference lap: its slowest point and the track span it owns.
+///
+/// Spans run from one speed peak to the next, so the spans cover the whole lap.
+#[derive(Clone, Debug)]
+pub struct Corner {
+    pub apex: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Finds corners as speed minima at least `MIN_CORNER_DROP` m/s below the peaks on both sides.
+pub fn corners(reference: &Trace) -> Vec<Corner> {
+    let v = smooth(&reference.speed, 3);
+    let window = BINS / 25;
+    let mut apexes: Vec<usize> = Vec::new();
+    for i in 1..BINS - 1 {
+        let (a, b) = (i.saturating_sub(window), (i + window + 1).min(BINS));
+        if argmin(&v, a, b) != i {
+            continue;
+        }
+        let before = v[..i].iter().copied().fold(f32::MIN, f32::max);
+        let after = v[i + 1..].iter().copied().fold(f32::MIN, f32::max);
+        if before - v[i] >= MIN_CORNER_DROP && after - v[i] >= MIN_CORNER_DROP {
+            apexes.push(i);
+        }
+    }
+    let mut merged: Vec<usize> = Vec::new();
+    for a in apexes {
+        match merged.last() {
+            Some(&p) if v[argmax(&v, p, a + 1)] - v[p].max(v[a]) < MIN_CORNER_DROP => {
+                if v[a] < v[p] {
+                    *merged.last_mut().unwrap() = a;
+                }
+            }
+            _ => merged.push(a),
+        }
+    }
+    let mut bounds = vec![0];
+    for w in merged.windows(2) {
+        bounds.push(argmax(&v, w[0], w[1]));
+    }
+    bounds.push(BINS - 1);
+    merged
+        .iter()
+        .enumerate()
+        .map(|(k, &apex)| Corner {
+            apex,
+            start: bounds[k],
+            end: bounds[k + 1],
+        })
+        .collect()
+}
+
+/// What one lap did in one corner.
+#[derive(Clone, Debug)]
+pub struct Pass {
+    pub lap: u16,
+    pub time: f32,
+    pub min_speed: f32,
+    /// Metres before the apex where the brake (or a lift) started; `None` = flat out.
+    pub brake_before_m: Option<f32>,
+    pub brake_used: bool,
+    /// Metres after the apex to full throttle.
+    pub throttle_after_m: Option<f32>,
+    pub peak_g: f32,
+    pub slip_front: f32,
+    pub slip_rear: f32,
+    pub off_track: bool,
+}
+
+fn pass(trace: &Trace, c: &Corner, metres_per_bin: f32) -> Pass {
+    let apex = argmin(&trace.speed, c.start, c.end + 1);
+    let brake = (c.start..=apex).find(|&i| trace.brake[i] > BRAKE_ON);
+    let lift = (c.start..=apex).find(|&i| trace.throttle[i] < LIFT_BELOW);
+    let entry = brake.or(lift);
+    let exit = (apex..=c.end).find(|&i| trace.throttle[i] >= THROTTLE_FULL);
+    let near = |v: &[f32]| {
+        let (a, b) = (
+            apex.saturating_sub(5).max(c.start),
+            (apex + 6).min(c.end + 1),
+        );
+        v[a..b].iter().sum::<f32>() / (b - a) as f32
+    };
+    Pass {
+        lap: trace.number,
+        time: trace.t[c.end] - trace.t[c.start],
+        min_speed: trace.speed[apex],
+        brake_before_m: entry.map(|i| (apex - i) as f32 * metres_per_bin),
+        brake_used: brake.is_some(),
+        throttle_after_m: exit.map(|i| (i - apex) as f32 * metres_per_bin),
+        peak_g: (c.start..=c.end)
+            .map(|i| trace.combined_g(i))
+            .fold(0.0, f32::max),
+        slip_front: near(&trace.slip_front),
+        slip_rear: near(&trace.slip_rear),
+        off_track: trace.off_track[c.start..=c.end].iter().any(|&o| o),
+    }
+}
+
+fn kmh(ms: f32) -> f32 {
+    ms * 3.6
+}
+
+fn fmt_m(v: Option<f32>) -> String {
+    v.map_or("—".into(), |m| format!("{m:.0} m"))
+}
+
+fn median(mut v: Vec<f32>) -> f32 {
+    v.sort_by(f32::total_cmp);
+    if v.is_empty() { 0.0 } else { v[v.len() / 2] }
+}
+
+/// Builds the Markdown coaching report for one session.
+pub fn report(laps: &[Lap], track: Option<&str>) -> String {
+    let mut out = String::new();
+    let traces: Vec<Trace> = laps.iter().filter_map(Trace::from_lap).collect();
+    let _ = writeln!(out, "# KartKraft session report\n");
+    if let Some(name) = track {
+        let _ = writeln!(out, "Session: **{name}**\n");
+    }
+    let Some(best) = traces.iter().min_by(|a, b| a.time.total_cmp(&b.time)) else {
+        let _ = writeln!(
+            out,
+            "No complete laps found. Drive at least two full laps after the first line."
+        );
+        return out;
+    };
+    let metres_per_bin = best.length_m / (BINS - 1) as f32;
+    let corners = corners(best);
+    let passes: Vec<Vec<Pass>> = corners
+        .iter()
+        .map(|c| traces.iter().map(|t| pass(t, c, metres_per_bin)).collect())
+        .collect();
+
+    let _ = writeln!(
+        out,
+        "## Laps\n\n| Lap | Time | Gap to best | Off track |\n|---:|---:|---:|:---|"
+    );
+    for t in &traces {
+        let off = t.off_track.iter().any(|&o| o);
+        let _ = writeln!(
+            out,
+            "| {} | {:.3} s | +{:.3} s | {} |",
+            t.number,
+            t.time,
+            t.time - best.time,
+            if off { "yes" } else { "" }
+        );
+    }
+
+    let gain: f32 = passes
+        .iter()
+        .map(|p| {
+            let on_best = p
+                .iter()
+                .find(|x| x.lap == best.number)
+                .map_or(0.0, |x| x.time);
+            on_best - p.iter().map(|x| x.time).fold(f32::MAX, f32::min)
+        })
+        .sum();
+    let ideal_sum_ok = !passes.is_empty() && traces.len() > 1;
+    let _ = writeln!(
+        out,
+        "\nBest lap: **{:.3} s** (lap {}). Lap length: about {:.0} m.",
+        best.time, best.number, best.length_m
+    );
+    if ideal_sum_ok {
+        let _ = writeln!(
+            out,
+            "Ideal lap (your best time in each corner, added together): **{:.3} s**, {:.3} s faster than your best lap.",
+            best.time - gain,
+            gain
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "\n## Corners on your best lap\n\nA corner runs from one speed peak to the next. \"Brake point\" is where you braked or lifted, in metres before the slowest point.\n\n| # | At | Min speed | Brake point | Full throttle | Peak g |\n|---:|---:|---:|---:|---:|---:|"
+    );
+    for (k, (c, p)) in corners.iter().zip(&passes).enumerate() {
+        let b = p.iter().find(|x| x.lap == best.number).unwrap();
+        let brake = match (b.brake_before_m, b.brake_used) {
+            (Some(m), true) => format!("brake {m:.0} m"),
+            (Some(m), false) => format!("lift {m:.0} m"),
+            (None, _) => "flat".into(),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {:.0} m | {:.0} km/h | {} | {} after | {:.2} |",
+            k + 1,
+            c.apex as f32 * metres_per_bin,
+            kmh(b.min_speed),
+            brake,
+            fmt_m(b.throttle_after_m),
+            b.peak_g
+        );
+    }
+
+    if traces.len() > 1 {
+        coaching(&mut out, &passes);
+        limits(&mut out, &passes);
+    } else {
+        let _ = writeln!(out, "\nDrive more laps to compare corners between laps.");
+    }
+    out
+}
+
+fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
+    let mut losses: Vec<(usize, f32)> = passes
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let fastest = p.iter().map(|x| x.time).fold(f32::MAX, f32::min);
+            (k, median(p.iter().map(|x| x.time).collect()) - fastest)
+        })
+        .collect();
+    losses.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let _ = writeln!(
+        out,
+        "\n## Where you lose time\n\nFor each corner: your typical time (the median of all laps) against your fastest time there. The three corners with the biggest gap:\n"
+    );
+    for &(k, loss) in losses.iter().take(3) {
+        let p = &passes[k];
+        let fastest = p.iter().min_by(|a, b| a.time.total_cmp(&b.time)).unwrap();
+        let typical = |f: &dyn Fn(&Pass) -> Option<f32>| median(p.iter().filter_map(f).collect());
+        let _ = writeln!(
+            out,
+            "### Corner {} — {:.3} s per lap to gain\n",
+            k + 1,
+            loss
+        );
+        let _ = writeln!(
+            out,
+            "- Minimum speed: fastest pass (lap {}) {:.0} km/h, typical {:.0} km/h.",
+            fastest.lap,
+            kmh(fastest.min_speed),
+            kmh(typical(&|x| Some(x.min_speed)))
+        );
+        if let Some(b) = fastest.brake_before_m {
+            let _ = writeln!(
+                out,
+                "- Brake or lift point: fastest {:.0} m before the apex, typical {:.0} m.",
+                b,
+                typical(&|x| x.brake_before_m)
+            );
+        }
+        if let Some(t) = fastest.throttle_after_m {
+            let _ = writeln!(
+                out,
+                "- Full throttle: fastest {:.0} m after the apex, typical {:.0} m.",
+                t,
+                typical(&|x| x.throttle_after_m)
+            );
+        }
+        let _ = writeln!(out);
+    }
+}
+
+fn limits(out: &mut String, passes: &[Vec<Pass>]) {
+    let _ = writeln!(
+        out,
+        "## How close to the limit\n\nGrip used: your median peak g in the corner, as a percentage of the highest peak g you reached there in any lap. Under about 90 % means grip is left unused. Slip angles are in degrees, front and rear axle, near the apex. Rear much higher than front means oversteer; front higher means understeer.\n\n| # | Grip used | Best peak g | Slip front | Slip rear | Laps off track |\n|---:|---:|---:|---:|---:|---:|"
+    );
+    for (k, p) in passes.iter().enumerate() {
+        let best_g = p.iter().map(|x| x.peak_g).fold(0.0, f32::max);
+        let typical_g = median(p.iter().map(|x| x.peak_g).collect());
+        let used = if best_g > 0.0 {
+            100.0 * typical_g / best_g
+        } else {
+            0.0
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {:.0} % | {:.2} | {:.1}° | {:.1}° | {} |",
+            k + 1,
+            used,
+            best_g,
+            median(p.iter().map(|x| x.slip_front).collect()),
+            median(p.iter().map(|x| x.slip_rear).collect()),
+            p.iter().filter(|x| x.off_track).count()
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nThe limit here is the best you did in this session, not the true limit of the kart. A corner where you are at 100 % on every lap and never go off track is the place to try a little more speed."
+    );
+}
+
+/// Writes the resampled laps as CSV, one row per lap and track position.
+pub fn csv(laps: &[Lap]) -> String {
+    let mut out = String::from(
+        "lap,pos,t,speed_kmh,throttle,brake,lat_g,lon_g,slip_front,slip_rear,off_track\n",
+    );
+    for t in laps.iter().filter_map(Trace::from_lap) {
+        for i in 0..BINS {
+            let _ = writeln!(
+                out,
+                "{},{:.4},{:.3},{:.1},{:.2},{:.2},{:.3},{:.3},{:.2},{:.2},{}",
+                t.number,
+                i as f32 / (BINS - 1) as f32,
+                t.t[i],
+                kmh(t.speed[i]),
+                t.throttle[i],
+                t.brake[i],
+                t.lat_g[i],
+                t.lon_g[i],
+                t.slip_front[i],
+                t.slip_rear[i],
+                t.off_track[i] as u8
+            );
+        }
+    }
+    out
+}
