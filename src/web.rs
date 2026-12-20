@@ -86,6 +86,7 @@ fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>, db: Option<&str>) ->
             "/" => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
             "/live/map" => ("200 OK", "application/json", m.map_json()),
             "/live/debrief" => ("200 OK", "application/json", m.debrief_json()),
+            "/live/engineer" => ("200 OK", "application/json", m.pit_json()),
             "/metrics" => ("200 OK", "text/plain; version=0.0.4", m.render()),
             "/healthz" if m.healthy(crate::unix_now()) => ("200 OK", "text/plain", "ok\n".into()),
             "/healthz" => (
@@ -110,7 +111,7 @@ fn run(listener: TcpListener, metrics: Arc<Mutex<Metrics>>, db: Option<Arc<str>>
     });
 }
 
-/// Serves `/`, `/live`, `/live/map`, `/live/debrief`, `/metrics`, `/healthz` and `/history/*` on `bind` from
+/// Serves `/`, `/live`, `/live/map`, `/live/debrief`, `/live/engineer`, `/metrics`, `/healthz` and `/history/*` on `bind` from
 /// background threads. `db` is the database URL for the history; `None` answers 503.
 pub fn serve(bind: &str, metrics: Arc<Mutex<Metrics>>, db: Option<&str>) -> Result<()> {
     let listener = TcpListener::bind(bind).with_context(|| format!("web server on {bind}"))?;

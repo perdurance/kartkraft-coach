@@ -2,6 +2,7 @@
 //! corner by corner, with one tip and the limits reached so far, as JSON for the dashboard.
 
 use crate::analysis::{Analysis, Pass, Trace, smooth};
+use crate::engineer;
 use crate::frame::Frame;
 use crate::laps::LapBuilder;
 use crate::view::{num, string};
@@ -22,6 +23,8 @@ pub struct Debrief {
     traces: Vec<Trace>,
     version: u64,
     json: String,
+    pit: String,
+    live: engineer::Live,
 }
 
 fn kmh(ms: f32) -> f32 {
@@ -203,19 +206,41 @@ pub fn json(traces: &[Trace], version: u64) -> String {
 impl Debrief {
     /// Adds one packet; when it completes a lap, the debrief is rebuilt and its version goes up.
     pub fn push(&mut self, frame: &Frame) {
-        let Some(lap) = self.builder.push(frame) else {
-            return;
-        };
-        if let Some(t) = Trace::from_lap(&lap) {
+        let lap = self.builder.push(frame);
+        if let Some(t) = lap.as_ref().and_then(Trace::from_lap) {
             self.traces.push(t);
             self.version += 1;
             self.json = json(&self.traces, self.version);
+            let pit = engineer::report(&self.traces, self.version);
+            self.pit = pit.json;
+            self.live.rearm(pit.live);
         }
+        if let Some(m) = &frame.motion {
+            self.live.motion(m);
+        }
+        if let Some(d) = &frame.dash {
+            self.live.update(d);
+        }
+    }
+
+    /// The pit wall for the newest lap; see `engineer::report`.
+    pub fn pit_json(&self) -> String {
+        if self.pit.is_empty() {
+            engineer::report(&self.traces, self.version).json
+        } else {
+            self.pit.clone()
+        }
+    }
+
+    /// The live delta and microsector colours, as a JSON object.
+    pub fn live_json(&self, out: &mut String) {
+        self.live.json(out);
     }
 
     /// A pause starts a new session file, so the lap in progress no longer counts.
     pub fn pause(&mut self) {
         self.builder.reset();
+        self.live.reset();
     }
 
     /// A new track: the old laps say nothing about it.
@@ -225,6 +250,7 @@ impl Debrief {
             ..Self::default()
         };
         self.json = json(&self.traces, self.version);
+        self.pit = engineer::report(&self.traces, self.version).json;
     }
 
     pub fn version(&self) -> u64 {

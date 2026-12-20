@@ -1,5 +1,6 @@
 mod analysis;
 mod debrief;
+mod engineer;
 mod frame;
 mod laps;
 mod metrics;

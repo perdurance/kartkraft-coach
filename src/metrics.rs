@@ -134,12 +134,18 @@ impl Metrics {
             self.motion.as_ref(),
         );
         o.pop();
-        let _ = write!(o, ",\"debrief\":{}}}", self.debrief.version());
+        let _ = write!(o, ",\"debrief\":{},\"pit\":", self.debrief.version());
+        self.debrief.live_json(&mut o);
+        o.push('}');
         o
     }
 
     pub fn debrief_json(&self) -> String {
         self.debrief.json()
+    }
+
+    pub fn pit_json(&self) -> String {
+        self.debrief.pit_json()
     }
 
     pub fn is_live(&self) -> bool {

@@ -28,6 +28,8 @@ pub struct Trace {
     pub slip_front: Vec<f32>,
     pub slip_rear: Vec<f32>,
     pub off_track: Vec<bool>,
+    /// Share of the lap, 0 to 1, where the game's sector number goes up: the sector lines.
+    pub sectors: Vec<f32>,
     /// Metres from the start line, integrated from the game's world velocity.
     pub x: Vec<f32>,
     pub y: Vec<f32>,
@@ -153,9 +155,102 @@ impl Trace {
             .into_iter()
             .map(|v| v > 0.5)
             .collect(),
+            sectors: lap
+                .samples
+                .windows(2)
+                .zip(&x[1..])
+                .filter(|(w, _)| w[1].dash.sector > w[0].dash.sector && w[0].dash.sector > 0)
+                .map(|(_, &f)| f)
+                .collect(),
             x: resample(&x, &px),
             y: resample(&x, &py),
         })
+    }
+
+    /// This lap resampled at the places on track of `reference`'s bins, matched by the nearest
+    /// point of `reference`'s path. Lap distance differs by up to 2 % between laps, because each
+    /// lap takes its own line, so equal shares of two laps are not the same place on track.
+    /// `x` and `y` are shifted onto `reference`'s path, so lines compare directly.
+    pub fn on(&self, reference: &Trace) -> Trace {
+        let (dx, dy) = align(reference, self);
+        let last = (BINS - 1) as f32;
+        let mut map = vec![0.0f32; BINS];
+        let mut prev = 0.0f32;
+        for i in 1..BINS {
+            let j = nearest_from(reference, self.x[i] + dx, self.y[i] + dy, prev as usize);
+            prev = prev.max(refine(reference, self.x[i] + dx, self.y[i] + dy, j));
+            map[i] = prev;
+        }
+        map[BINS - 1] = last;
+        let mut cols: [Vec<f32>; 11] = Default::default();
+        let src: [&[f32]; 11] = [
+            &self.t,
+            &self.speed,
+            &self.throttle,
+            &self.brake,
+            &self.steer,
+            &self.lat_g,
+            &self.lon_g,
+            &self.slip_front,
+            &self.slip_rear,
+            &self.x,
+            &self.y,
+        ];
+        let off: Vec<f32> = self.off_track.iter().map(|&o| o as u8 as f32).collect();
+        let mut off_out = Vec::with_capacity(BINS);
+        let mut i = 0;
+        for k in 0..BINS {
+            let target = k as f32;
+            while i + 2 < BINS && map[i + 1] < target {
+                i += 1;
+            }
+            let span = map[i + 1] - map[i];
+            let w = if span > 0.0 {
+                ((target - map[i]) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            for (out, v) in cols.iter_mut().zip(src) {
+                out.push(v[i] + w * (v[i + 1] - v[i]));
+            }
+            off_out.push(off[i].max(off[i + 1]) > 0.5);
+        }
+        let [
+            t,
+            speed,
+            throttle,
+            brake,
+            steer,
+            lat_g,
+            lon_g,
+            slip_front,
+            slip_rear,
+            x,
+            y,
+        ] = cols;
+        let at = |f: f32| {
+            let b = f * last;
+            let i = (b.floor() as usize).min(BINS - 2);
+            (map[i] + (b - i as f32) * (map[i + 1] - map[i])) / last
+        };
+        Trace {
+            number: self.number,
+            time: self.time,
+            length_m: self.length_m,
+            t,
+            speed,
+            throttle,
+            brake,
+            steer,
+            lat_g,
+            lon_g,
+            slip_front,
+            slip_rear,
+            off_track: off_out,
+            sectors: self.sectors.iter().map(|&f| at(f)).collect(),
+            x: x.into_iter().map(|v| v + dx).collect(),
+            y: y.into_iter().map(|v| v + dy).collect(),
+        }
     }
 
     /// Combined g averaged over 5 bins (about 12 m), so one-frame kerb spikes do not count as grip.
@@ -165,6 +260,49 @@ impl Trace {
             .collect();
         smooth(&g, G_SMOOTH_BINS)
     }
+}
+
+/// Shift that lays `other`'s path over `reference`'s, by nearest points: the paths start at
+/// slightly different places on the line, and the shift removes that and most of the drift.
+fn align(reference: &Trace, other: &Trace) -> (f32, f32) {
+    let (mut dx, mut dy) = (0.0, 0.0);
+    for _ in 0..3 {
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+        let mut j = 0;
+        for i in (0..BINS).step_by(4) {
+            let (px, py) = (other.x[i] + dx, other.y[i] + dy);
+            j = nearest_from(reference, px, py, j);
+            sx += reference.x[j] - px;
+            sy += reference.y[j] - py;
+            n += 1.0;
+        }
+        dx += sx / n;
+        dy += sy / n;
+    }
+    (dx, dy)
+}
+
+/// The reference bin nearest to a point, searched a little back and further ahead of `from`.
+pub fn nearest_from(r: &Trace, px: f32, py: f32, from: usize) -> usize {
+    let (a, b) = (from.saturating_sub(8), (from + 41).min(BINS));
+    (a..b)
+        .min_by(|&i, &j| {
+            let di = (r.x[i] - px).hypot(r.y[i] - py);
+            let dj = (r.x[j] - px).hypot(r.y[j] - py);
+            di.total_cmp(&dj)
+        })
+        .unwrap_or(from.min(BINS - 1))
+}
+
+/// Bin `j` plus the share of the way to the next bin where the point projects.
+pub fn refine(r: &Trace, px: f32, py: f32, j: usize) -> f32 {
+    let j = j.min(BINS - 2);
+    let (sx, sy) = (r.x[j + 1] - r.x[j], r.y[j + 1] - r.y[j]);
+    let len2 = sx * sx + sy * sy;
+    if len2 <= 0.0 {
+        return j as f32;
+    }
+    j as f32 + (((px - r.x[j]) * sx + (py - r.y[j]) * sy) / len2).clamp(0.0, 1.0)
 }
 
 pub fn smooth(v: &[f32], half: usize) -> Vec<f32> {
@@ -241,6 +379,8 @@ pub fn corners(reference: &Trace) -> Vec<Corner> {
 #[derive(Clone, Debug)]
 pub struct Pass {
     pub lap: u16,
+    /// Bin of the slowest point.
+    pub apex: usize,
     pub time: f32,
     pub min_speed: f32,
     /// Metres before the apex where the brake (or a lift) started; `None` = flat out.
@@ -273,6 +413,7 @@ fn pass(trace: &Trace, smooth_g: &[f32], c: &Corner, metres_per_bin: f32) -> Pas
     };
     Pass {
         lap: trace.number,
+        apex,
         time: trace.t[c.end] - trace.t[c.start],
         min_speed: trace.speed[apex],
         brake_before_m: entry.map(|i| (apex - i) as f32 * metres_per_bin),
@@ -312,6 +453,8 @@ fn median(mut v: Vec<f32>) -> f32 {
 /// number, because the game can restart its lap counter inside one session.
 pub struct Analysis {
     pub best: usize,
+    /// Every lap resampled at the best lap's places on track; see `Trace::on`.
+    pub aligned: Vec<Trace>,
     pub metres_per_bin: f32,
     pub corners: Vec<Corner>,
     pub passes: Vec<Vec<Pass>>,
@@ -323,11 +466,22 @@ impl Analysis {
         let best = (0..traces.len()).min_by(|&a, &b| traces[a].time.total_cmp(&traces[b].time))?;
         let metres_per_bin = traces[best].length_m / (BINS - 1) as f32;
         let corners = corners(&traces[best]);
-        let g: Vec<Vec<f32>> = traces.iter().map(Trace::smooth_g).collect();
+        let aligned: Vec<Trace> = traces
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == best {
+                    t.clone()
+                } else {
+                    t.on(&traces[best])
+                }
+            })
+            .collect();
+        let g: Vec<Vec<f32>> = aligned.iter().map(Trace::smooth_g).collect();
         let passes = corners
             .iter()
             .map(|c| {
-                traces
+                aligned
                     .iter()
                     .zip(&g)
                     .map(|(t, g)| pass(t, g, c, metres_per_bin))
@@ -336,6 +490,7 @@ impl Analysis {
             .collect();
         Some(Self {
             best,
+            aligned,
             metres_per_bin,
             corners,
             passes,
