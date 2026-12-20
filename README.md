@@ -83,6 +83,34 @@ read-only root filesystem, mount writable volumes on `/tmp` and `/app/.next/cach
 cd web && pnpm install && RECORDER_URL=http://127.0.0.1:9105 pnpm dev
 ```
 
+## Lap history
+
+Set `DATABASE_URL` (for example
+`postgres://kartkraft:pw@postgres-rw.postgres.svc.cluster.local:5432/kartkraft`) and `record`
+stores every complete lap in Postgres, to compare laps on a track months apart. Without it,
+nothing changes and the history endpoints answer 503 `{"error":"no database"}`.
+
+- The `.kkraw` files stay the source of truth. A session is stored when its file closes, and at
+  start-up `record` stores every file in `--out` that is not stored yet. `import` does the same
+  by hand, so a lost database can be filled again.
+- Each file is stored once, in one transaction. A file without a track name is skipped.
+- Each lap is stored as 500 points from the start line (`pos` 0) to the next line (`pos` 1):
+  time, speed (km/h), throttle and brake (0 to 1), steering (degrees), lateral and longitudinal
+  g, and `x`/`y` in metres from the start line, drawn from the game's world velocity.
+- With the database down, recording goes on; the store logs once and tries again each minute.
+
+With `--metrics`, the same port serves the history as JSON (times in seconds, RFC 3339 dates):
+
+| Endpoint | Answer |
+|---|---|
+| `GET /history/tracks` | Each track with laps: lap and session counts, best lap and its id, last driven. Newest first. |
+| `GET /history/laps?track=<name>` | Every lap on the track, fastest first. |
+| `GET /history/lap/<id>` | One lap with its 500-point traces; 404 if unknown, 400 for a bad id. |
+| `GET /history/progress?track=<name>` | Best lap and lap count per session, oldest first. |
+
+A track with no laps answers `[]`. A database that cannot be reached answers 503
+`{"error":"database unavailable"}`.
+
 ## Live metrics
 
 With `--metrics`, `record` serves gauges prefixed `kartkraft_` (speed, pedals, steering, g-force
@@ -97,6 +125,8 @@ instead of showing the last speed forever. Prometheus samples; it does not strea
 |---|---|
 | `record [--bind 0.0.0.0:5000] [--out sessions] [--idle-secs 60]` | Save every packet; a pause of `--idle-secs` closes the session file and the next packet starts a new one. |
 | `record ... --metrics 0.0.0.0:9105` | Also serve the live page on `/`, Prometheus metrics on `/metrics` and a health check on `/healthz`. Off by default. |
+| `record ... --database-url <url>` | Also store each complete lap in Postgres. Default: the `DATABASE_URL` environment variable; unset turns the store off. |
+| `import <files or dirs> [--database-url <url>]` | Store session files that are not stored yet. Default: `DATABASE_URL`. |
 | `list [dir]` | List the session files, oldest first. |
 | `report <session or dir> [--out report.md]` | Write the coaching report as Markdown; a folder means its newest session. |
 | `csv <session> --out laps.csv` | Every complete lap, resampled by track position. |

@@ -3,7 +3,7 @@
 use crate::laps::Lap;
 use std::fmt::Write;
 
-const BINS: usize = 500;
+pub const BINS: usize = 500;
 const G: f32 = 9.81;
 const BRAKE_ON: f32 = 0.1;
 const LIFT_BELOW: f32 = 0.5;
@@ -20,11 +20,16 @@ pub struct Trace {
     pub speed: Vec<f32>,
     pub throttle: Vec<f32>,
     pub brake: Vec<f32>,
+    /// Degrees, as the game sends it.
+    pub steer: Vec<f32>,
     pub lat_g: Vec<f32>,
     pub lon_g: Vec<f32>,
     pub slip_front: Vec<f32>,
     pub slip_rear: Vec<f32>,
     pub off_track: Vec<bool>,
+    /// Metres from the start line, integrated from the game's world velocity.
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
 }
 
 /// Fraction of lap for each sample: the game's track position if present, else distance.
@@ -52,6 +57,22 @@ fn positions(lap: &Lap) -> (Vec<f32>, f32) {
         pos[i] = pos[i].max(pos[i - 1]);
     }
     (pos, length)
+}
+
+/// Position of each sample in metres from the lap's first sample, from world velocity.
+fn path(lap: &Lap) -> (Vec<f32>, Vec<f32>) {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let (mut x, mut y) = (
+        vec![0.0f32; lap.samples.len()],
+        vec![0.0f32; lap.samples.len()],
+    );
+    for i in 1..lap.samples.len() {
+        let (a, b) = (&lap.samples[i - 1], &lap.samples[i]);
+        let dt = (b.dash.current_lap - a.dash.current_lap).max(0.0);
+        x[i] = x[i - 1] + 0.5 * (finite(a.motion.world_vx) + finite(b.motion.world_vx)) * dt;
+        y[i] = y[i - 1] + 0.5 * (finite(a.motion.world_vy) + finite(b.motion.world_vy)) * dt;
+    }
+    (x, y)
 }
 
 fn resample(x: &[f32], y: &[f32]) -> Vec<f32> {
@@ -97,6 +118,7 @@ impl Trace {
             return None;
         }
         let (x, length_m) = positions(lap);
+        let (px, py) = path(lap);
         let col = |f: &dyn Fn(&crate::laps::Sample) -> f32| {
             resample(&x, &lap.samples.iter().map(f).collect::<Vec<_>>())
         };
@@ -108,6 +130,7 @@ impl Trace {
             speed: col(&|s| s.dash.speed),
             throttle: col(&|s| s.dash.throttle),
             brake: col(&|s| s.dash.brake),
+            steer: col(&|s| s.dash.steer),
             lat_g: col(&|s| s.motion.accel_y / G),
             lon_g: col(&|s| s.motion.accel_x / G),
             // Wheels run clockwise from rear left, so 1 and 2 are the fronts.
@@ -129,6 +152,8 @@ impl Trace {
             .into_iter()
             .map(|v| v > 0.5)
             .collect(),
+            x: resample(&x, &px),
+            y: resample(&x, &py),
         })
     }
 

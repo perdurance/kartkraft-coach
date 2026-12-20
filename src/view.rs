@@ -27,7 +27,7 @@ pub struct View {
 }
 
 /// Writes `v` rounded to 3 decimals, or `null` when the game sends NaN or infinity.
-fn num(out: &mut String, v: f32) {
+pub(crate) fn num(out: &mut String, v: f32) {
     if v.is_finite() {
         let _ = write!(out, "{}", (v * 1000.0).round() / 1000.0);
     } else {
@@ -35,7 +35,7 @@ fn num(out: &mut String, v: f32) {
     }
 }
 
-fn string(out: &mut String, v: &str) {
+pub(crate) fn string(out: &mut String, v: &str) {
     out.push('"');
     for c in v.chars() {
         match c {
@@ -50,7 +50,7 @@ fn string(out: &mut String, v: &str) {
     out.push('"');
 }
 
-fn nums(out: &mut String, values: impl IntoIterator<Item = f32>) {
+pub(crate) fn nums(out: &mut String, values: impl IntoIterator<Item = f32>) {
     out.push('[');
     for (i, v) in values.into_iter().enumerate() {
         if i > 0 {

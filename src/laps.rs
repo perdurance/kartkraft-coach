@@ -17,6 +17,8 @@ pub struct Lap {
     pub number: u16,
     /// Seconds, as the game reported it at the next start line.
     pub time: f32,
+    /// The game's best lap of the session once this lap is done; `None` when it sends 0.
+    pub game_best: Option<f32>,
     pub samples: Vec<Sample>,
 }
 
@@ -83,6 +85,7 @@ pub fn split(samples: Vec<Sample>) -> Vec<Lap> {
         laps.push(Lap {
             number,
             time,
+            game_best: (next.best_lap > 0.0).then_some(next.best_lap),
             samples: group.clone(),
         });
     }

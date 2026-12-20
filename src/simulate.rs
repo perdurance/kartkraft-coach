@@ -236,6 +236,15 @@ mod tests {
             .iter()
             .min_by(|a, b| a.time.total_cmp(&b.time))
             .unwrap();
+        assert_eq!(best.steer.len(), analysis::BINS);
+        let drawn: f32 = (1..analysis::BINS)
+            .map(|i| (best.x[i] - best.x[i - 1]).hypot(best.y[i] - best.y[i - 1]))
+            .sum();
+        assert!(
+            (drawn / best.length_m - 1.0).abs() < 0.02,
+            "path {drawn} m, lap {} m",
+            best.length_m
+        );
         let corners = analysis::corners(best);
         assert_eq!(corners.len(), 4, "{corners:?}");
         for (k, c) in corners.iter().enumerate() {

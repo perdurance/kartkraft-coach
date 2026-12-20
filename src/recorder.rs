@@ -81,18 +81,20 @@ impl Recorder {
     }
 
     /// Flushes once a second, and closes the session after `idle` without packets.
-    pub fn tick(&mut self, now: Instant) -> Result<Option<String>> {
+    /// Returns a line to print and the closed file.
+    pub fn tick(&mut self, now: Instant) -> Result<Option<(String, PathBuf)>> {
         let Some(s) = self.session.as_mut() else {
             return Ok(None);
         };
         if now.duration_since(s.last_packet) >= self.idle {
             let mut s = self.session.take().expect("checked above");
             s.log.flush()?;
-            return Ok(Some(format!(
+            let line = format!(
                 "session ended: {} ({} packets)",
                 s.path.display(),
                 s.packets
-            )));
+            );
+            return Ok(Some((line, s.path)));
         }
         if now.duration_since(s.last_flush) >= Duration::from_secs(1) {
             s.log.flush()?;
@@ -121,6 +123,7 @@ mod tests {
             rec.tick(t0 + Duration::from_secs(61))
                 .unwrap()
                 .unwrap()
+                .0
                 .contains("2 packets")
         );
         rec.packet(t0 + Duration::from_secs(62), 3, &packets[2])

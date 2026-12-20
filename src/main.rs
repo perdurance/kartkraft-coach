@@ -5,6 +5,7 @@ mod metrics;
 mod rawlog;
 mod recorder;
 mod simulate;
+mod store;
 mod view;
 mod web;
 
@@ -39,6 +40,16 @@ enum Command {
         /// Serve the live page, Prometheus metrics and /healthz on this address, for example 0.0.0.0:9105.
         #[arg(long)]
         metrics: Option<String>,
+        /// Postgres URL for the permanent lap store; unset keeps it off.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: Option<String>,
+    },
+    /// Store session files, or every session in a folder, in the permanent lap store.
+    Import {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
     },
     /// List the session files in a folder, oldest first.
     List {
@@ -84,12 +95,18 @@ fn main() -> Result<()> {
             out,
             idle_secs,
             metrics,
+            database_url,
         } => record(
             &bind,
             &out,
             Duration::from_secs(idle_secs),
             metrics.as_deref(),
+            database_url.as_deref().filter(|u| !u.is_empty()),
         ),
+        Command::Import {
+            paths,
+            database_url,
+        } => import(&paths, &database_url),
         Command::List { dir } => {
             for path in sessions(&dir)? {
                 let size = std::fs::metadata(&path)?.len();
@@ -151,13 +168,23 @@ pub fn unix_now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn record(bind: &str, dir: &Path, idle: Duration, metrics_bind: Option<&str>) -> Result<()> {
+fn record(
+    bind: &str,
+    dir: &Path,
+    idle: Duration,
+    metrics_bind: Option<&str>,
+    db: Option<&str>,
+) -> Result<()> {
     let mut rec = recorder::Recorder::new(dir, idle)?;
     let metrics = Arc::new(Mutex::new(metrics::Metrics::default()));
     let socket = UdpSocket::bind(bind).with_context(|| format!("listen on {bind}"))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let importer = match db {
+        Some(url) => Some(store::spawn(url.to_owned(), sessions(dir)?)),
+        None => None,
+    };
     if let Some(addr) = metrics_bind {
-        web::serve(addr, metrics.clone())?;
+        web::serve(addr, metrics.clone(), db)?;
         println!("live page on http://{addr}/, metrics on http://{addr}/metrics");
     }
     println!("listening on {bind}, saving sessions to {}", dir.display());
@@ -180,12 +207,34 @@ fn record(bind: &str, dir: &Path, idle: Duration, metrics_bind: Option<&str>) ->
                 ) => {}
             Err(e) => return Err(e.into()),
         }
-        if let Some(line) = rec.tick(Instant::now())? {
+        if let Some((line, path)) = rec.tick(Instant::now())? {
             m.idle();
             println!("{line}");
+            if let Some(tx) = &importer {
+                let _ = tx.send(path);
+            }
         }
         m.heartbeat(unix_now());
     }
+}
+
+fn import(paths: &[PathBuf], url: &str) -> Result<()> {
+    let mut client = store::connect(url)?;
+    for path in paths {
+        let files = if path.is_dir() {
+            sessions(path)?
+        } else {
+            vec![path.clone()]
+        };
+        for file in files {
+            match store::import(&mut client, &file) {
+                Ok(line) => println!("{line}"),
+                Err(store::Fail::File(e)) => eprintln!("not stored: {e:#}"),
+                Err(store::Fail::Db(e)) => return Err(e),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Session files in `dir`, oldest first: the names start with the date and time.

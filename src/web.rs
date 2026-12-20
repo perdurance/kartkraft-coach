@@ -1,9 +1,11 @@
-//! Plain HTTP for the live page, the live data stream, Prometheus and the health probe.
+//! Plain HTTP for the live page, the live data stream, Prometheus, the health probe and the
+//! lap history.
 //!
 //! Each connection gets its own thread, so an open page never delays `/metrics` or
 //! `/healthz`; the cluster restarts the pod when `/healthz` stops answering.
 
 use crate::metrics::Metrics;
+use crate::store;
 use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -65,14 +67,18 @@ fn live(mut stream: TcpStream, metrics: &Mutex<Metrics>) -> Result<()> {
     }
 }
 
-fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>) -> Result<()> {
+fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>, db: Option<&str>) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
-    let path = line.split_whitespace().nth(1).unwrap_or("");
-    let path = path.split('?').next().unwrap_or("");
+    let target = line.split_whitespace().nth(1).unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if path == "/live" {
         return live(stream, metrics);
+    }
+    if let Some(route) = path.strip_prefix("/history/") {
+        let (status, body) = store::http(db, route, query);
+        return reply(&mut stream, status, "application/json", &body);
     }
     let (status, kind, body) = {
         let m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,21 +98,22 @@ fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>) -> Result<()> {
     reply(&mut stream, status, kind, &body)
 }
 
-fn run(listener: TcpListener, metrics: Arc<Mutex<Metrics>>) {
+fn run(listener: TcpListener, metrics: Arc<Mutex<Metrics>>, db: Option<Arc<str>>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let metrics = metrics.clone();
+            let (metrics, db) = (metrics.clone(), db.clone());
             std::thread::spawn(move || {
-                let _ = respond(stream, &metrics);
+                let _ = respond(stream, &metrics, db.as_deref());
             });
         }
     });
 }
 
-/// Serves `/`, `/live`, `/live/map`, `/metrics` and `/healthz` on `bind` from background threads.
-pub fn serve(bind: &str, metrics: Arc<Mutex<Metrics>>) -> Result<()> {
+/// Serves `/`, `/live`, `/live/map`, `/metrics`, `/healthz` and `/history/*` on `bind` from
+/// background threads. `db` is the database URL for the history; `None` answers 503.
+pub fn serve(bind: &str, metrics: Arc<Mutex<Metrics>>, db: Option<&str>) -> Result<()> {
     let listener = TcpListener::bind(bind).with_context(|| format!("web server on {bind}"))?;
-    run(listener, metrics);
+    run(listener, metrics, db.map(Arc::from));
     Ok(())
 }
 
@@ -127,7 +134,7 @@ mod tests {
     fn metrics_answer_while_a_page_streams() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        run(listener, Arc::new(Mutex::new(Metrics::default())));
+        run(listener, Arc::new(Mutex::new(Metrics::default())), None);
 
         let mut viewer = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(viewer, "GET /live HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
@@ -147,5 +154,8 @@ mod tests {
         assert!(get(port, "/metrics").contains("kartkraft_packets_received_total"));
         assert!(get(port, "/").contains("<canvas"));
         assert!(get(port, "/live/map").contains("\"last\":[]"));
+        let history = get(port, "/history/tracks");
+        assert!(history.starts_with("HTTP/1.1 503"), "{history}");
+        assert!(history.ends_with(r#"{"error":"no database"}"#), "{history}");
     }
 }
