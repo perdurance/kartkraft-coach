@@ -98,7 +98,7 @@ const drawMap: Draw = (c, w, h, store) => {
 export function TrackMap() {
   const ref = useCanvas(drawMap);
   const store = useTelemetryStore();
-  useTelemetry();
+  const { status } = useTelemetry();
   const last = store.lastLap;
   const [lo, hi] = last.length ? speedRange(last) : [0, 0];
 
@@ -106,7 +106,11 @@ export function TrackMap() {
     <Card>
       <CardHeader>
         <CardTitle className="font-wide text-lg font-semibold tracking-tight">Track map</CardTitle>
-        <CardDescription>Your last full lap, coloured by speed. The white line is the lap you drive now.</CardDescription>
+        <CardDescription>
+          {status === "paused"
+            ? "Paused: your last full lap, coloured by speed."
+            : "Your last full lap, coloured by speed. The white line is the lap you drive now."}
+        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="relative aspect-[4/3] w-full">

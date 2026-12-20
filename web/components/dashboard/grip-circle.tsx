@@ -127,7 +127,7 @@ function AxisLabel({ className, children }: { className: string; children: React
 
 /** The g-g plot: where the force on the kart points now, against the most grip used this session. */
 export function GripCircle() {
-  const { event } = useTelemetry();
+  const { event, status } = useTelemetry();
   const ref = useCanvas(drawGrip);
   const r = readout(event);
 
@@ -156,7 +156,11 @@ export function GripCircle() {
               )}
             </>
           ) : (
-            <span className="text-muted-foreground">The dot appears when you drive.</span>
+            <span className="text-muted-foreground">
+              {status === "paused"
+                ? "Paused. The outline is your grip so far; the dot comes back when you drive."
+                : "The dot appears when you drive."}
+            </span>
           )}
         </p>
         <dl className="grid gap-3 text-sm text-muted-foreground sm:grid-cols-2">

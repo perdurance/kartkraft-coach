@@ -1,6 +1,8 @@
 /** One Server-Sent Event from the recorder. Non-finite numbers arrive as `null`. */
 export type LiveEvent = {
   live: boolean;
+  /** The game is paused or stopped, but the session goes on; the driving fields are then absent. */
+  paused?: boolean;
   track: string;
   envelope: (number | null)[];
   laps: (number | null)[];
@@ -22,7 +24,7 @@ export type LiveEvent = {
   pos?: [number | null, number | null];
 };
 
-export type Status = "connecting" | "live" | "idle" | "reconnecting";
+export type Status = "connecting" | "live" | "paused" | "idle" | "reconnecting";
 
 /** A map point: x and y in metres (screen axes, y down), and speed in km/h. */
 export type MapPoint = [number, number, number];
@@ -59,6 +61,8 @@ export class TelemetryStore {
   currentLap: MapPoint[] = [];
   mapVersion = -1;
   rpmMax = 0;
+  /** While paused, the time the 20 s trace is drawn up to, so it stays still instead of scrolling away. */
+  private frozenAt: number | null = null;
 
   private source: EventSource | null = null;
   private retries = 0;
@@ -129,8 +133,10 @@ export class TelemetryStore {
   private receive(d: LiveEvent) {
     this.latest = d;
     const driving = d.live && finite(d.speed);
-    this.status = driving ? "live" : "idle";
+    const paused = !driving && isPaused(d);
+    this.status = driving ? "live" : paused ? "paused" : "idle";
     const t = performance.now() / 1000;
+    this.frozenAt = paused ? (this.frozenAt ?? this.trace[this.trace.length - 1]?.t ?? t) : null;
 
     if (driving) {
       const [x, y] = d.g ?? [null, null];
@@ -142,7 +148,7 @@ export class TelemetryStore {
       if (finite(d.rpm)) this.rpmMax = Math.max(this.rpmMax, d.rpm);
     }
     while (this.trail.length && t - this.trail[0].t > TRAIL_SECS) this.trail.shift();
-    while (this.trace.length && t - this.trace[0].t > TRACE_SECS) this.trace.shift();
+    while (!paused && this.trace.length && t - this.trace[0].t > TRACE_SECS) this.trace.shift();
 
     if (d.map !== this.mapVersion) {
       this.mapVersion = d.map;
@@ -182,7 +188,7 @@ export class TelemetryStore {
     if (this.notifyTimer) return;
     this.notifyTimer = setTimeout(() => {
       this.notifyTimer = null;
-      const now = performance.now() / 1000;
+      const now = this.frozenAt ?? performance.now() / 1000;
       this.snapshot = {
         status: this.status,
         event: this.latest,
@@ -192,6 +198,23 @@ export class TelemetryStore {
       for (const l of this.listeners) l();
     }, SNAPSHOT_MS);
   }
+}
+
+/**
+ * True when the session goes on without driving. A recorder without the `paused` field
+ * counts as paused while it still holds lap times, so the page does not go blank.
+ */
+function isPaused(d: LiveEvent): boolean {
+  if (typeof d.paused === "boolean") return d.paused;
+  return !d.live && d.laps.some((v) => finite(v) && v > 0);
+}
+
+/** The last completed lap time: the recorder's own value, or else the newest entry of the lap list. */
+export function lastLapTime(d: LiveEvent | null): number | null {
+  if (!d) return null;
+  if (finite(d.last) && d.last > 0) return d.last;
+  const v = d.laps[d.laps.length - 1];
+  return finite(v) && v > 0 ? v : null;
 }
 
 /** Formats a lap time as `m:ss.mmm`, or a dash when there is none yet. */

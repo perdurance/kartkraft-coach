@@ -1,7 +1,7 @@
 "use client";
 
 import { Card, CardContent } from "@/components/ui/card";
-import { finite, lapTime, signed } from "@/lib/telemetry";
+import { finite, lapTime, lastLapTime, signed } from "@/lib/telemetry";
 import { useTelemetry } from "./telemetry-context";
 
 function Timer({ label, value, className = "" }: { label: string; value: string; className?: string }) {
@@ -15,7 +15,8 @@ function Timer({ label, value, className = "" }: { label: string; value: string;
 
 /** Speed, gear, rpm and lap, then the four lap timers. */
 export function Hero() {
-  const { event: d, rpmMax } = useTelemetry();
+  const { event: d, rpmMax, status } = useTelemetry();
+  const paused = status === "paused" || (status === "reconnecting" && d?.paused === true);
   const live = !!d?.live && finite(d.speed);
   const speed = live ? Math.round(d.speed!) : null;
   const gear = live && finite(d.gear) ? (d.gear === 0 ? "N" : String(d.gear)) : "–";
@@ -23,13 +24,24 @@ export function Hero() {
   const rpmShare = rpm != null && rpmMax > 0 ? rpm / rpmMax : 0;
   const times = (d?.laps ?? []).filter((v): v is number => finite(v) && v > 0);
   const best = times.length ? Math.min(...times) : null;
-  const delta = d && finite(d.last) && d.last > 0 && best != null ? d.last - best : null;
+  const last = lastLapTime(d);
+  const delta = last != null && best != null ? last - best : null;
 
   return (
     <Card className="@container">
       <CardContent className="flex flex-col gap-6">
         <div className="flex items-start justify-between gap-4">
-          {speed == null ? (
+          {speed == null && paused ? (
+            <div className="flex min-h-[6.4rem] flex-col justify-center gap-1.5 @sm:min-h-[7.7rem]">
+              <span className="text-sm font-semibold text-best">Paused — showing your last lap</span>
+              <span className="font-wide text-5xl leading-none font-extrabold tracking-tight tabular-nums @sm:text-6xl">
+                {lapTime(last)}
+              </span>
+              <span className="text-sm text-muted-foreground">
+                {last != null ? "last lap" : "No lap finished yet this session."}
+              </span>
+            </div>
+          ) : speed == null ? (
             <div className="flex min-h-[6.4rem] flex-col justify-center gap-1 @sm:min-h-[7.7rem]">
               <span className="font-wide text-2xl font-bold text-muted-foreground">Not on track</span>
               <span className="text-sm text-muted-foreground">Speed shows here while you drive.</span>
@@ -64,16 +76,16 @@ export function Hero() {
             </div>
           </div>
           <div className="flex flex-col items-end">
-            <span className="text-sm text-muted-foreground">lap</span>
+            <span className="text-sm text-muted-foreground">{paused ? "laps done" : "lap"}</span>
             <span className="font-wide text-3xl leading-none font-bold tabular-nums">
-              {live && finite(d.lap) ? d.lap : "–"}
+              {live && finite(d.lap) ? d.lap : paused ? times.length : "–"}
             </span>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2 @md:grid-cols-4">
           <Timer label="This lap" value={live ? lapTime(d.current) : "–"} />
-          <Timer label="Last lap" value={lapTime(d?.last)} />
+          <Timer label="Last lap" value={lapTime(last)} />
           <Timer label="Best lap" value={lapTime(best)} className={best != null ? "text-best" : ""} />
           <Timer
             label="Last − best"

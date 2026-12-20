@@ -14,13 +14,14 @@ const pedalConfig = {
 
 const TICKS = [-20, -15, -10, -5, 0];
 const ago = (t: number) => (Math.round(t) === 0 ? "now" : `${Math.round(-t)} s ago`);
-const xAxis = (hide: boolean) => (
+const beforeStop = (t: number) => (Math.round(t) === 0 ? "stopped" : `${Math.round(-t)} s before`);
+const xAxis = (hide: boolean, format: (t: number) => string) => (
   <XAxis
     dataKey="t"
     type="number"
     domain={[-TRACE_SECS, 0]}
     ticks={TICKS}
-    tickFormatter={ago}
+    tickFormatter={format}
     tickLine={false}
     axisLine={false}
     tickMargin={8}
@@ -43,31 +44,37 @@ function Key({ colour, label }: { colour: string; label: string }) {
  * Speed (km/h) and pedals (0–100 %) have different scales, so they do not share a y-axis.
  */
 export function TraceChart() {
-  const { trace } = useTelemetry();
+  const { trace, status } = useTelemetry();
+  const paused = status === "paused";
+  const empty = trace.length < 2;
+  const when = paused ? beforeStop : ago;
   const data = trace.map((p) => ({
     t: p.t,
     speed: Math.round(p.speed),
     throttle: Math.round(p.throttle * 100),
     brake: Math.round(p.brake * 100),
   }));
-  const empty = data.length < 2;
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="font-wide text-lg font-semibold tracking-tight">Last 20 seconds</CardTitle>
-        <CardDescription>Speed on top, pedals below, on the same time line.</CardDescription>
+        <CardDescription>
+          {paused && !empty
+            ? "Paused: the 20 seconds before you stopped. Speed on top, pedals below."
+            : "Speed on top, pedals below, on the same time line."}
+        </CardDescription>
       </CardHeader>
       <CardContent className="relative flex flex-col gap-1">
         <span className="text-xs text-muted-foreground">Speed, km/h</span>
         <ChartContainer config={speedConfig} className="aspect-auto h-36 w-full">
           <LineChart data={data} syncId="trace" margin={{ top: 6, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--border)" />
-            {xAxis(true)}
+            {xAxis(true, when)}
             <YAxis width={34} tickLine={false} axisLine={false} domain={[0, "auto"]} tickCount={4} />
             <ChartTooltip
               cursor={{ stroke: "var(--muted-foreground)", strokeWidth: 1 }}
-              content={<ChartTooltipContent labelFormatter={(_, p) => ago(p?.[0]?.payload?.t ?? 0)} />}
+              content={<ChartTooltipContent labelFormatter={(_, p) => when(p?.[0]?.payload?.t ?? 0)} />}
             />
             <Line
               dataKey="speed"
@@ -87,11 +94,11 @@ export function TraceChart() {
         <ChartContainer config={pedalConfig} className="aspect-auto h-28 w-full">
           <AreaChart data={data} syncId="trace" margin={{ top: 6, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--border)" />
-            {xAxis(false)}
+            {xAxis(false, when)}
             <YAxis width={34} tickLine={false} axisLine={false} domain={[0, 100]} ticks={[0, 50, 100]} />
             <ChartTooltip
               cursor={{ stroke: "var(--muted-foreground)", strokeWidth: 1 }}
-              content={<ChartTooltipContent labelFormatter={(_, p) => ago(p?.[0]?.payload?.t ?? 0)} />}
+              content={<ChartTooltipContent labelFormatter={(_, p) => when(p?.[0]?.payload?.t ?? 0)} />}
             />
             <Area
               dataKey="throttle"
@@ -115,7 +122,7 @@ export function TraceChart() {
         </ChartContainer>
         {empty && (
           <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">
-            The trace starts when you drive.
+            {paused ? "Paused. The trace starts again when you drive." : "The trace starts when you drive."}
           </div>
         )}
       </CardContent>
