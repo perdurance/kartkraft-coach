@@ -1,6 +1,7 @@
 mod analysis;
 mod frame;
 mod laps;
+mod metrics;
 mod rawlog;
 mod recorder;
 mod simulate;
@@ -9,6 +10,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Records KartKraft UDP telemetry and turns it into a lap-by-lap coaching report.
@@ -32,6 +34,9 @@ enum Command {
         /// Seconds without packets after which the session file is closed.
         #[arg(long, default_value_t = 60)]
         idle_secs: u64,
+        /// Serve Prometheus metrics and /healthz on this address, for example 0.0.0.0:9105.
+        #[arg(long)]
+        metrics: Option<String>,
     },
     /// List the session files in a folder, oldest first.
     List {
@@ -64,6 +69,9 @@ enum Command {
         to: String,
         #[arg(long, default_value_t = 5)]
         laps: u16,
+        /// Send at 60 packets a second, like the game, instead of as fast as possible.
+        #[arg(long)]
+        realtime: bool,
     },
 }
 
@@ -73,7 +81,13 @@ fn main() -> Result<()> {
             bind,
             out,
             idle_secs,
-        } => record(&bind, &out, Duration::from_secs(idle_secs)),
+            metrics,
+        } => record(
+            &bind,
+            &out,
+            Duration::from_secs(idle_secs),
+            metrics.as_deref(),
+        ),
         Command::List { dir } => {
             for path in sessions(&dir)? {
                 let size = std::fs::metadata(&path)?.len();
@@ -105,12 +119,16 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Simulate { to, laps } => {
+        Command::Simulate { to, laps, realtime } => {
             let socket = UdpSocket::bind("0.0.0.0:0")?;
             let packets = simulate::session(laps);
             for p in &packets {
                 socket.send_to(p, &to)?;
-                std::thread::sleep(Duration::from_micros(200));
+                std::thread::sleep(if realtime {
+                    Duration::from_micros(16_667)
+                } else {
+                    Duration::from_micros(200)
+                });
             }
             println!("sent {} packets to {to}", packets.len());
             Ok(())
@@ -124,20 +142,35 @@ fn now_micros() -> u64 {
         .map_or(0, |d| d.as_micros() as u64)
 }
 
-fn record(bind: &str, dir: &Path, idle: Duration) -> Result<()> {
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn record(bind: &str, dir: &Path, idle: Duration, metrics_bind: Option<&str>) -> Result<()> {
     let mut rec = recorder::Recorder::new(dir, idle)?;
+    let metrics = Arc::new(Mutex::new(metrics::Metrics::default()));
     let socket = UdpSocket::bind(bind).with_context(|| format!("listen on {bind}"))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    if let Some(addr) = metrics_bind {
+        metrics::serve(addr, metrics.clone())?;
+        println!("metrics on http://{addr}/metrics");
+    }
     println!("listening on {bind}, saving sessions to {}", dir.display());
     let mut buf = [0u8; 65536];
     loop {
-        match socket.recv_from(&mut buf) {
+        let received = socket.recv_from(&mut buf);
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        match received {
             Ok((n, _)) if frame::has_identifier(&buf[..n]) => {
+                m.packet(frame::decode(&buf[..n]).as_ref(), unix_now());
                 for line in rec.packet(Instant::now(), now_micros(), &buf[..n])? {
                     println!("{line}");
                 }
             }
-            Ok(_) => {}
+            Ok(_) => m.dropped(),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -146,8 +179,10 @@ fn record(bind: &str, dir: &Path, idle: Duration) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
         if let Some(line) = rec.tick(Instant::now())? {
+            m.idle();
             println!("{line}");
         }
+        m.heartbeat(unix_now());
     }
 }
 

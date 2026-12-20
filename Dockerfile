@@ -19,6 +19,6 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /kartkraft-coach /usr/local/bin/kartkraft-coach
 COPY --from=build --chown=65532:65532 /data /data
 WORKDIR /data
-EXPOSE 5000/udp
+EXPOSE 5000/udp 9105/tcp
 ENTRYPOINT ["/usr/local/bin/kartkraft-coach"]
-CMD ["record", "--bind", "0.0.0.0:5000", "--out", "/data"]
+CMD ["record", "--bind", "0.0.0.0:5000", "--out", "/data", "--metrics", "0.0.0.0:9105"]

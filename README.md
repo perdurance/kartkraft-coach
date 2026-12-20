@@ -44,7 +44,7 @@ track position, and compares them corner by corner.
 
 Each push to `main` publishes `ghcr.io/perdurance/kartkraft-coach` for `linux/amd64` and
 `linux/arm64`, tagged `latest` and `sha-<commit>`; a `v*` tag adds the version. By default the
-container runs `record --bind 0.0.0.0:5000 --out /data`: mount a volume on `/data` and send the
+container runs `record --bind 0.0.0.0:5000 --out /data --metrics 0.0.0.0:9105`: mount a volume on `/data` and send the
 game's UDP output to port 5000. The image has no shell.
 
 ```sh
@@ -52,16 +52,25 @@ docker run -p 5000:5000/udp -v kartkraft:/data ghcr.io/perdurance/kartkraft-coac
 docker run --rm -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach report /data
 ```
 
+## Live metrics
+
+With `--metrics`, `record` serves gauges prefixed `kartkraft_` (speed, pedals, steering, g-force
+by axis, slip angle by wheel, lap and lap times) and counters (packets, laps, seconds off
+track). The live gauges disappear when a session ends, so Prometheus marks them stale
+instead of showing the last speed forever. Prometheus samples; it does not stream, so a
+1 s scrape interval is the useful minimum.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `record [--bind 0.0.0.0:5000] [--out sessions] [--idle-secs 60]` | Save every packet; a pause of `--idle-secs` closes the session file and the next packet starts a new one. |
+| `record ... --metrics 0.0.0.0:9105` | Also serve live Prometheus metrics on `/metrics` and a health check on `/healthz`. Off by default. |
 | `list [dir]` | List the session files, oldest first. |
 | `report <session or dir> [--out report.md]` | Write the coaching report as Markdown; a folder means its newest session. |
 | `csv <session> --out laps.csv` | Every complete lap, resampled by track position. |
 | `dump <session> [--count 3]` | Print the first decoded packets, to check what the game sends. |
-| `simulate [--to 127.0.0.1:5000] [--laps 5]` | Send synthetic laps, to test without the game. |
+| `simulate [--to 127.0.0.1:5000] [--laps 5] [--realtime]` | Send synthetic laps, to test without the game; `--realtime` sends at 60 packets a second. |
 
 ## Limits
 
