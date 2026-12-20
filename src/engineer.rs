@@ -570,6 +570,18 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         .filter(|&i| traces[i].time <= best.time * CLEAN_LAP_SHARE)
         .collect();
     let mpb = a.metres_per_bin;
+    let linked: Vec<Option<f32>> = (0..a.corners.len())
+        .map(|k| {
+            let next = a.passes.get(k + 1)?;
+            if clean.len() < PATTERN_MIN_LAPS {
+                return None;
+            }
+            let here: Vec<f32> = clean.iter().map(|&i| a.passes[k][i].time).collect();
+            let then: Vec<f32> = clean.iter().map(|&i| next[i].time).collect();
+            correlation(&here, &then).filter(|&r| r < PATTERN_R)
+        })
+        .collect();
+    let mut linked_note: Option<(usize, String, String)> = None;
     let mut corner_gaps: Vec<(usize, f32, Vec<String>)> = Vec::new();
     let mut tradeoffs: Vec<(usize, String, String)> = Vec::new();
     o.push_str(",\"corners\":[");
@@ -639,6 +651,35 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         } else {
             None
         };
+        o.push_str(",\"linked\":");
+        match linked[k] {
+            Some(rv) => {
+                let text = format!(
+                    "T{} and T{} are linked: time won in T{} has come back as a loss in T{} (r = {rv:.2}). Work on the pair, not T{} alone.",
+                    k + 1,
+                    k + 2,
+                    k + 1,
+                    k + 2,
+                    k + 1
+                );
+                let _ = write!(o, "{{\"next\":{},\"r\":", k + 2);
+                num(&mut o, rv);
+                o.push_str(",\"text\":");
+                string(&mut o, &text);
+                o.push('}');
+                let speech = format!(
+                    "Turns {} and {} are linked. Time you win in {} you give back in {}.",
+                    say_int(k as u32 + 1),
+                    say_int(k as u32 + 2),
+                    say_int(k as u32 + 1),
+                    say_int(k as u32 + 2)
+                );
+                if linked_note.is_none() {
+                    linked_note = Some((k, text, speech));
+                }
+            }
+            None => o.push_str("null"),
+        }
         o.push_str(",\"tradeoff\":");
         if this_lap {
             let (de, dx) = (ph[last].entry - ph[r].entry, ph[last].exit - ph[r].exit);
@@ -821,7 +862,7 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
             });
         }
     }
-    if let Some((k, text, speech)) = tradeoffs.into_iter().next() {
+    if let Some((k, text, speech)) = tradeoffs.into_iter().next().or(linked_note) {
         messages.push(Message {
             kind: "tradeoff",
             corner: Some(k + 1),
