@@ -112,7 +112,7 @@ impl View {
     }
 
     fn new_lap(&mut self, d: &Dash) {
-        if self.lap.is_some_and(|l| l >= 1) {
+        if self.lap.is_some_and(|l| l >= 1 && d.lap_count == l + 1) {
             if d.last_lap > 0.0 {
                 self.laps.push(d.last_lap);
             }
@@ -126,7 +126,22 @@ impl View {
         (self.x, self.y, self.since_point) = (0.0, 0.0, 0.0);
     }
 
-    /// Forgets the session after a pause in driving.
+    /// Keeps laps, grip outline and paths after a pause, but forgets which lap was running,
+    /// so the game's restarted lap counter does not add a lap time when driving resumes.
+    pub fn pause(&mut self) {
+        self.lap = None;
+        self.smooth_g = None;
+    }
+
+    /// True when a lap, a path or the grip outline is kept from earlier driving.
+    pub fn has_state(&self) -> bool {
+        !self.laps.is_empty()
+            || !self.path.is_empty()
+            || !self.last_path.is_empty()
+            || self.envelope.iter().any(|&g| g > 0.0)
+    }
+
+    /// Forgets everything, for a new track.
     pub fn clear(&mut self) {
         *self = Self {
             map_version: self.map_version + 1,
@@ -145,6 +160,12 @@ impl View {
         let mut o = String::with_capacity(768);
         o.push_str("{\"live\":");
         o.push_str(if live { "true" } else { "false" });
+        o.push_str(",\"paused\":");
+        o.push_str(if !live && self.has_state() {
+            "true"
+        } else {
+            "false"
+        });
         o.push_str(",\"track\":");
         string(&mut o, track);
         if let (true, Some(d)) = (live, dash) {
@@ -180,6 +201,13 @@ impl View {
         nums(&mut o, self.envelope);
         o.push_str(",\"laps\":");
         nums(&mut o, self.laps.iter().copied());
+        if !live || dash.is_none() {
+            o.push_str(",\"last\":");
+            match self.laps.last() {
+                Some(&t) => num(&mut o, t),
+                None => o.push_str("null"),
+            }
+        }
         let _ = write!(o, ",\"map\":{}}}", self.map_version);
         o
     }

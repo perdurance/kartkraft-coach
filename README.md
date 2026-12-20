@@ -64,6 +64,10 @@ and Grafana cannot: speed, pedals, lap times, tyre slip, a grip circle and a tra
 - **Track map.** Drawn from the game's world velocity, so it needs one full lap. Each lap
   starts again at the line, which keeps small drift from adding up.
 
+When driving stops, the page keeps the lap times, the grip outline and the track map, and
+`/live` sends `"paused":true` with the last lap time in `last`. Driving again on the same track
+adds to the same lap list; a different track starts a new one.
+
 At most 8 pages can stream at once. Each connection has its own thread, so an open page
 never delays `/metrics` or `/healthz`.
 

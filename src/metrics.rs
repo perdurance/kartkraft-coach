@@ -69,6 +69,9 @@ impl Metrics {
         self.live = true;
         let Some(frame) = frame else { return };
         if let Some(name) = frame.track.as_ref().and_then(|t| t.name.clone()) {
+            if !self.track.is_empty() && self.track != name {
+                self.view.clear();
+            }
             self.track = name;
         }
         if let Some(m) = &frame.motion {
@@ -106,13 +109,14 @@ impl Metrics {
         self.dropped += 1;
     }
 
-    /// The session closed after a pause: hide the live gauges and forget the partial lap.
+    /// The session closed after a pause: hide the live gauges and forget the partial lap,
+    /// but keep the lap times and maps so the page still shows the last driving.
     pub fn idle(&mut self) {
         self.live = false;
         self.dash = None;
         self.motion = None;
         self.running = None;
-        self.view.clear();
+        self.view.pause();
     }
 
     /// The newest values for the live page, as one JSON object.
@@ -368,6 +372,74 @@ mod tests {
         assert!(!text.contains("kartkraft_speed_kmh"), "{text}");
         assert!(text.contains("kartkraft_lap_top_speed_kmh"));
         assert!(text.contains("kartkraft_last_packet_timestamp_seconds"));
+    }
+
+    fn json(m: &Metrics) -> serde_json::Value {
+        let text = m.live_json();
+        serde_json::from_str(&text).expect(&text)
+    }
+
+    #[test]
+    fn a_pause_keeps_laps_grip_and_map() {
+        let mut m = fed(3);
+        let before = json(&m);
+        assert_eq!(before["paused"], false);
+        m.idle();
+        let paused = json(&m);
+        assert_eq!(paused["live"], false);
+        assert_eq!(paused["paused"], true);
+        assert_eq!(paused["track"], "Synthetic Ring");
+        assert_eq!(paused["laps"], before["laps"]);
+        assert_eq!(paused["laps"].as_array().unwrap().len(), 2);
+        assert_eq!(paused["envelope"], before["envelope"]);
+        assert_eq!(paused["map"], before["map"]);
+        assert_eq!(
+            paused["last"],
+            *paused["laps"].as_array().unwrap().last().unwrap()
+        );
+        assert!(paused.get("speed").is_none());
+        assert!(m.map_json().len() > 1000);
+    }
+
+    #[test]
+    fn resuming_on_the_same_track_adds_no_bogus_lap() {
+        let mut m = fed(3);
+        m.idle();
+        let resumed = |lap, current_lap| simulate::State {
+            lap,
+            current_lap,
+            last_lap: 99.0,
+            best_lap: 99.0,
+            speed: 10.0,
+            throttle: 1.0,
+            brake: 0.0,
+            accel_x: 0.0,
+            accel_y: 0.0,
+            world_vx: 10.0,
+            world_vy: 0.0,
+            track_pos: 0.0,
+            slip: 0.0,
+            off_track: false,
+        };
+        for (i, (lap, t)) in [(0, 0.0), (1, 0.0), (1, 0.5)].into_iter().enumerate() {
+            let p = simulate::encode(&resumed(lap, t), true);
+            m.packet(frame::decode(&p).as_ref(), 1000.0 + i as f64);
+        }
+        let live = json(&m);
+        assert_eq!(live["paused"], false);
+        assert_eq!(live["laps"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_new_track_forgets_the_old_one() {
+        let mut m = fed(3);
+        m.idle();
+        let mut f = frame::decode(&simulate::session(1)[0]).unwrap();
+        f.track.as_mut().unwrap().name = Some("Other".into());
+        m.packet(Some(&f), 1000.0);
+        let j = json(&m);
+        assert_eq!(j["track"], "Other");
+        assert!(j["laps"].as_array().unwrap().is_empty());
     }
 
     #[test]
