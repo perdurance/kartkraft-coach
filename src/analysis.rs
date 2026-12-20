@@ -361,54 +361,66 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
     out
 }
 
+fn mean(v: &[f32]) -> f32 {
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f32>() / v.len() as f32
+    }
+}
+
 fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
     let mut losses: Vec<(usize, f32)> = passes
         .iter()
         .enumerate()
         .map(|(k, p)| {
-            let fastest = p.iter().map(|x| x.time).fold(f32::MAX, f32::min);
-            (k, median(p.iter().map(|x| x.time).collect()) - fastest)
+            let times: Vec<f32> = p.iter().map(|x| x.time).collect();
+            (
+                k,
+                mean(&times) - times.iter().copied().fold(f32::MAX, f32::min),
+            )
         })
         .collect();
     losses.sort_by(|a, b| b.1.total_cmp(&a.1));
     let _ = writeln!(
         out,
-        "\n## Where you lose time\n\nFor each corner: your typical time (the median of all laps) against your fastest time there. The three corners with the biggest gap:\n"
+        "\n## Where you lose time\n\nFor each corner: your average time against your fastest time there. The three corners with the biggest gap, with your fastest and slowest pass side by side:\n"
     );
     for &(k, loss) in losses.iter().take(3) {
         let p = &passes[k];
         let fastest = p.iter().min_by(|a, b| a.time.total_cmp(&b.time)).unwrap();
-        let typical = |f: &dyn Fn(&Pass) -> Option<f32>| median(p.iter().filter_map(f).collect());
+        let slowest = p.iter().max_by(|a, b| a.time.total_cmp(&b.time)).unwrap();
         let _ = writeln!(
             out,
-            "### Corner {} — {:.3} s per lap to gain\n",
+            "### Corner {} — {:.3} s per lap to gain on average\n\n| | Fastest pass (lap {}) | Slowest pass (lap {}) |\n|---|---:|---:|",
             k + 1,
-            loss
+            loss,
+            fastest.lap,
+            slowest.lap
         );
         let _ = writeln!(
             out,
-            "- Minimum speed: fastest pass (lap {}) {:.0} km/h, typical {:.0} km/h.",
-            fastest.lap,
-            kmh(fastest.min_speed),
-            kmh(typical(&|x| Some(x.min_speed)))
+            "| Time in corner | {:.3} s | {:.3} s |",
+            fastest.time, slowest.time
         );
-        if let Some(b) = fastest.brake_before_m {
-            let _ = writeln!(
-                out,
-                "- Brake or lift point: fastest {:.0} m before the apex, typical {:.0} m.",
-                b,
-                typical(&|x| x.brake_before_m)
-            );
-        }
-        if let Some(t) = fastest.throttle_after_m {
-            let _ = writeln!(
-                out,
-                "- Full throttle: fastest {:.0} m after the apex, typical {:.0} m.",
-                t,
-                typical(&|x| x.throttle_after_m)
-            );
-        }
-        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Minimum speed | {:.0} km/h | {:.0} km/h |",
+            kmh(fastest.min_speed),
+            kmh(slowest.min_speed)
+        );
+        let _ = writeln!(
+            out,
+            "| Brake or lift, before apex | {} | {} |",
+            fmt_m(fastest.brake_before_m),
+            fmt_m(slowest.brake_before_m)
+        );
+        let _ = writeln!(
+            out,
+            "| Full throttle, after apex | {} | {} |\n",
+            fmt_m(fastest.throttle_after_m),
+            fmt_m(slowest.throttle_after_m)
+        );
     }
 }
 

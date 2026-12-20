@@ -230,5 +230,14 @@ mod tests {
         }
         let report = analysis::report(&laps, Some("Synthetic Ring"));
         assert!(report.contains("Ideal lap"), "{report}");
+        let sections: Vec<&str> = report.split("### Corner ").skip(1).collect();
+        assert_eq!(sections.len(), 3, "{report}");
+        for section in sections {
+            let corner = section.split_whitespace().next().unwrap();
+            assert!(
+                section.contains(&format!("Slowest pass (lap {corner})")),
+                "{report}"
+            );
+        }
     }
 }

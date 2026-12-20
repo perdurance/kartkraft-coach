@@ -1,6 +1,6 @@
 # kartkraft-coach
 
-Records [KartKraft](https://www.kartkraft-game.com/) UDP telemetry and turns each session into a
+Records KartKraft UDP telemetry and turns each session into a
 lap-by-lap coaching report: where you lose time, how your best pass through each corner differs
 from your typical one, and how much of the grip you reached you actually use.
 
