@@ -39,6 +39,18 @@ track position, and compares them corner by corner.
    It prints `first packet received` once the game sends data, then one line per lap. Stop it
    with Ctrl-C. The session is in `sessions\session-<date>-<time>.kkraw`.
 
+## Container image
+
+Each push to `main` publishes `ghcr.io/perdurance/kartkraft-coach` for `linux/amd64` and
+`linux/arm64`, tagged `latest` and `sha-<commit>`; a `v*` tag adds the version. By default the
+container runs `record --bind 0.0.0.0:5000 --out /data`: mount a volume on `/data` and send the
+game's UDP output to port 5000. The image has no shell.
+
+```sh
+docker run -p 5000:5000/udp -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach
+docker run --rm -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach report /data/<session>.kkraw
+```
+
 ## Commands
 
 | Command | What it does |
