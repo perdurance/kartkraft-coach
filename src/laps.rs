@@ -184,4 +184,25 @@ mod tests {
         assert_eq!(laps[0].time, 41.5);
         assert_eq!(laps[1].time, 40.25);
     }
+
+    #[test]
+    fn keeps_both_runs_when_the_game_restarts_the_lap_counter() {
+        let mut s = Vec::new();
+        let runs = [(0, 0.0), (1, 0.0), (2, 41.5), (3, 40.25), (4, 39.0)];
+        let restart = [(0, 0.0), (1, 0.0), (2, 42.0), (3, 41.0)];
+        for (lap, last) in runs.into_iter().chain(restart) {
+            for t in 0..3 {
+                s.push(Sample {
+                    dash: dash(lap, t as f32, last),
+                    motion: motion(),
+                    track_pos: None,
+                });
+            }
+        }
+        let laps = split(s);
+        assert_eq!(
+            laps.iter().map(|l| (l.number, l.time)).collect::<Vec<_>>(),
+            vec![(1, 41.5), (2, 40.25), (3, 39.0), (1, 42.0), (2, 41.0)]
+        );
+    }
 }

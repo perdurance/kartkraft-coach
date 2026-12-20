@@ -26,6 +26,7 @@ create table if not exists sessions(
 create table if not exists laps(
     id bigserial primary key,
     session_id bigint not null references sessions on delete cascade,
+    seq int not null,
     number int not null,
     time_s real not null,
     game_best_s real,
@@ -33,7 +34,7 @@ create table if not exists laps(
     pos real[] not null, t real[] not null, speed real[] not null,
     throttle real[] not null, brake real[] not null, steer real[] not null,
     lat_g real[] not null, lon_g real[] not null, x real[] not null, y real[] not null,
-    unique(session_id, number));";
+    unique(session_id, seq));";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -53,7 +54,7 @@ pub struct SessionRows {
     pub file: String,
     pub track: Option<String>,
     pub started_at: DateTime<Utc>,
-    /// Each complete lap with the game's best lap time once it was done.
+    /// Each complete lap in file order, which is its `seq`, with the game's best lap time once it was done.
     pub laps: Vec<(Option<f32>, Trace)>,
 }
 
@@ -113,15 +114,16 @@ fn insert(client: &mut Client, rows: &SessionRows, track: &str) -> Result<usize,
     let id: i64 = row.get(0);
     let pos: Vec<f32> = (0..BINS).map(|k| k as f32 / (BINS - 1) as f32).collect();
     let mut inserted = 0;
-    for (game_best, t) in &rows.laps {
+    for (seq, (game_best, t)) in rows.laps.iter().enumerate() {
         let speed: Vec<f32> = t.speed.iter().map(|v| v * 3.6).collect();
         inserted += tx.execute(
-            "insert into laps(session_id, number, time_s, game_best_s, length_m,
+            "insert into laps(session_id, seq, number, time_s, game_best_s, length_m,
                  pos, t, speed, throttle, brake, steer, lat_g, lon_g, x, y)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-             on conflict (session_id, number) do nothing",
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             on conflict (session_id, seq) do nothing",
             &[
                 &id,
+                &(seq as i32),
                 &(t.number as i32),
                 &t.time,
                 game_best,
@@ -280,7 +282,8 @@ fn tracks(c: &mut Client) -> Result<String, postgres::Error> {
 
 fn laps_of(c: &mut Client, track: &str) -> Result<String, postgres::Error> {
     let rows = c.query(
-        "select l.id, l.session_id, s.started_at, l.number, l.time_s, l.game_best_s, l.length_m
+        "select l.id, l.session_id, s.started_at, l.number, l.time_s, l.game_best_s, l.length_m,
+                l.seq
          from laps l join sessions s on s.id = l.session_id
          where s.track = $1 order by l.time_s, l.id",
         &[&track],
@@ -293,7 +296,12 @@ fn laps_of(c: &mut Client, track: &str) -> Result<String, postgres::Error> {
             r.get::<_, i64>(1)
         );
         time(o, r.get(2));
-        let _ = write!(o, ",\"number\":{},\"time_s\":", r.get::<_, i32>(3));
+        let _ = write!(
+            o,
+            ",\"seq\":{},\"number\":{},\"time_s\":",
+            r.get::<_, i32>(7),
+            r.get::<_, i32>(3)
+        );
         num(o, r.get(4));
         o.push_str(",\"game_best_s\":");
         opt_num(o, r.get(5));
@@ -454,6 +462,23 @@ mod tests {
         let (status, body) = http(None, "tracks", "");
         assert!(status.starts_with("503"));
         assert_eq!(body, r#"{"error":"no database"}"#);
+    }
+
+    #[test]
+    fn a_restarted_lap_counter_keeps_both_runs() {
+        let path = std::env::temp_dir().join(format!("kk-two-runs-{}.kkraw", std::process::id()));
+        let mut w = rawlog::Writer::create(&path).unwrap();
+        let run = crate::simulate::session(3);
+        for (i, p) in run.iter().chain(&run).enumerate() {
+            w.append(1_766_239_509_000_000 + i as u64 * 16_667, p)
+                .unwrap();
+        }
+        w.flush().unwrap();
+        drop(w);
+        let rows = read_session(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let numbers: Vec<u16> = rows.laps.iter().map(|(_, t)| t.number).collect();
+        assert_eq!(numbers, vec![1, 2, 1, 2]);
     }
 
     #[test]

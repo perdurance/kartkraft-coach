@@ -104,7 +104,7 @@ With `--metrics`, the same port serves the history as JSON (times in seconds, RF
 | Endpoint | Answer |
 |---|---|
 | `GET /history/tracks` | Each track with laps: lap and session counts, best lap and its id, last driven. Newest first. |
-| `GET /history/laps?track=<name>` | Every lap on the track, fastest first. |
+| `GET /history/laps?track=<name>` | Every lap on the track, fastest first. `seq` is the lap's order in its session file; `number` is the game's lap number, which repeats when the game restarts its lap count. |
 | `GET /history/lap/<id>` | One lap with its 500-point traces; 404 if unknown, 400 for a bad id. |
 | `GET /history/progress?track=<name>` | Best lap and lap count per session, oldest first. |
 
