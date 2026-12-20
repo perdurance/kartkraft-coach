@@ -13,7 +13,7 @@ const archivo = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "KartKraft live",
+  title: "KartKraft coach",
   description: "Live telemetry from the KartKraft recorder: speed, grip, track map and lap times.",
 };
 
