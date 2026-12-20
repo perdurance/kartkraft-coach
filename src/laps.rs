@@ -119,6 +119,8 @@ mod tests {
             velocity_x: 0.0,
             velocity_y: 0.0,
             yaw_rate: 0.0,
+            world_vx: 0.0,
+            world_vy: 0.0,
             wheels: vec![],
         }
     }

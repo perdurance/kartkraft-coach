@@ -7,6 +7,8 @@ const V_MAX: f32 = 30.0;
 const DECEL: f32 = 12.0;
 const ACCEL: f32 = 4.0;
 const HZ: f32 = 60.0;
+/// Each corner turns 90 degrees over twice this distance, so a lap closes as a square.
+const CORNER_HALF_M: f32 = 40.0;
 const CORNERS: [(f32, f32); 4] = [(150.0, 14.0), (380.0, 20.0), (620.0, 11.0), (850.0, 17.0)];
 
 fn slot(index: u16) -> u16 {
@@ -25,6 +27,8 @@ pub struct State {
     pub brake: f32,
     pub accel_x: f32,
     pub accel_y: f32,
+    pub world_vx: f32,
+    pub world_vy: f32,
     pub track_pos: f32,
     pub slip: f32,
     pub off_track: bool,
@@ -50,6 +54,8 @@ pub fn encode(s: &State, with_motion: bool) -> Vec<u8> {
         b.push_slot::<f32>(slot(4), s.accel_y, 0.0);
         b.push_slot::<f32>(slot(7), s.speed, 0.0);
         b.push_slot_always(slot(13), wheels);
+        b.push_slot::<f32>(slot(14), s.world_vx, 0.0);
+        b.push_slot::<f32>(slot(15), s.world_vy, 0.0);
         b.end_table(t)
     });
     let dash = {
@@ -121,6 +127,7 @@ pub fn session(laps: u16) -> Vec<Vec<u8>> {
     let (mut last, mut best) = (0.0f32, 0.0f32);
     let mut packets = Vec::new();
     let mut n = 0u64;
+    let mut heading = 0.0f32;
     while lap <= laps && !(lap == laps && d > 0.3 * TRACK_M) {
         let mut corner_speed = CORNERS.map(|c| c.1);
         if lap > 0 {
@@ -144,12 +151,14 @@ pub fn session(laps: u16) -> Vec<Vec<u8>> {
             t = 0.0;
             lap += 1;
         }
-        let lat = CORNERS
+        let curvature = CORNERS
             .iter()
-            .map(|&(at, _)| (1.0 - ((d - at).abs() / 40.0)).max(0.0))
+            .map(|&(at, _)| (1.0 - ((d - at).abs() / CORNER_HALF_M)).max(0.0))
             .fold(0.0, f32::max)
-            * v.powi(2)
-            / 300.0;
+            * std::f32::consts::FRAC_PI_2
+            / CORNER_HALF_M;
+        heading += curvature * v * dt;
+        let lat = v.powi(2) * curvature;
         let state = State {
             lap,
             current_lap: t,
@@ -160,6 +169,8 @@ pub fn session(laps: u16) -> Vec<Vec<u8>> {
             brake,
             accel_x: accel,
             accel_y: lat,
+            world_vx: v * heading.cos(),
+            world_vy: v * heading.sin(),
             track_pos: d / TRACK_M,
             slip: lat * 0.5,
             off_track: false,
@@ -187,6 +198,8 @@ mod tests {
             brake: 0.25,
             accel_x: -3.0,
             accel_y: 9.0,
+            world_vx: 3.0,
+            world_vy: -4.0,
             track_pos: 0.42,
             slip: 2.5,
             off_track: true,
@@ -201,6 +214,7 @@ mod tests {
         assert_eq!(m.wheels.len(), 4);
         assert_eq!(m.wheels[0].surface, frame::Surface::Grass);
         assert_eq!(m.accel_y, 9.0);
+        assert_eq!((m.world_vx, m.world_vy), (3.0, -4.0));
         assert_eq!(f.session.unwrap().vehicles[0].track_pos, 0.42);
         assert_eq!(f.track.unwrap().name.as_deref(), Some("Synthetic Ring"));
         assert!(frame::decode(&encode(&s, false)).unwrap().motion.is_none());

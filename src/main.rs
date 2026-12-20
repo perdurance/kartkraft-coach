@@ -5,6 +5,8 @@ mod metrics;
 mod rawlog;
 mod recorder;
 mod simulate;
+mod view;
+mod web;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -34,7 +36,7 @@ enum Command {
         /// Seconds without packets after which the session file is closed.
         #[arg(long, default_value_t = 60)]
         idle_secs: u64,
-        /// Serve Prometheus metrics and /healthz on this address, for example 0.0.0.0:9105.
+        /// Serve the live page, Prometheus metrics and /healthz on this address, for example 0.0.0.0:9105.
         #[arg(long)]
         metrics: Option<String>,
     },
@@ -155,8 +157,8 @@ fn record(bind: &str, dir: &Path, idle: Duration, metrics_bind: Option<&str>) ->
     let socket = UdpSocket::bind(bind).with_context(|| format!("listen on {bind}"))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
     if let Some(addr) = metrics_bind {
-        metrics::serve(addr, metrics.clone())?;
-        println!("metrics on http://{addr}/metrics");
+        web::serve(addr, metrics.clone())?;
+        println!("live page on http://{addr}/, metrics on http://{addr}/metrics");
     }
     println!("listening on {bind}, saving sessions to {}", dir.display());
     let mut buf = [0u8; 65536];

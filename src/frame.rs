@@ -158,6 +158,9 @@ pub struct Motion {
     pub velocity_x: f32,
     pub velocity_y: f32,
     pub yaw_rate: f32,
+    /// World-space velocity on the ground plane, m/s; integrated, it draws the track map.
+    pub world_vx: f32,
+    pub world_vy: f32,
     /// Clockwise from rear left: rear left, front left, front right, rear right.
     pub wheels: Vec<Wheel>,
 }
@@ -248,6 +251,8 @@ fn decode_motion(m: Table) -> Motion {
         velocity_x: m.f32(7),
         velocity_y: m.f32(8),
         yaw_rate: m.f32(12),
+        world_vx: m.f32(14),
+        world_vy: m.f32(15),
         wheels: m
             .tables(13)
             .into_iter()

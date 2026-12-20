@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KartKraft live</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --dim: #8a90a0;
+    --throttle: #3ecf6e; --brake: #ff5a52; --accent: #f5b83d; --you: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 18px; padding: 12px 18px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  #status { font-weight: 600; }
+  #status.live { color: var(--throttle); }
+  #status.idle { color: var(--dim); }
+  main { display: grid; gap: 12px; padding: 12px;
+         grid-template-columns: minmax(300px, 1fr) minmax(300px, 1.1fr) minmax(300px, 1fr); }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+            padding: 12px; min-width: 0; }
+  section h2 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
+  section p.help { color: var(--dim); font-size: 12px; margin: 0 0 8px; }
+  canvas { width: 100%; display: block; }
+  .big { display: flex; gap: 18px; align-items: flex-end; flex-wrap: wrap; }
+  .big .v { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .big .u { color: var(--dim); font-size: 12px; }
+  .times { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .times div { background: var(--bg); border-radius: 6px; padding: 8px; }
+  .times .k { color: var(--dim); font-size: 11px; }
+  .times .t { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pedals { display: flex; gap: 10px; margin-top: 12px; align-items: flex-start; }
+  .bar { width: 34px; height: 110px; background: var(--bg); border-radius: 4px; position: relative; overflow: hidden; }
+  #tyres { height: 110px; }
+  .bar i { position: absolute; bottom: 0; left: 0; right: 0; border-radius: 4px; }
+  .pedals .lbl { color: var(--dim); font-size: 11px; text-align: center; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 3px 6px; text-align: right; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 500; }
+  td:first-child, th:first-child { text-align: left; }
+  .good { color: var(--throttle); } .bad { color: var(--brake); }
+  #gripText { font-size: 13px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>KartKraft live</h1>
+  <span id="status" class="idle">connecting…</span>
+  <span id="track" class="dim"></span>
+</header>
+<main>
+  <section>
+    <div class="big">
+      <div><div class="v" id="speed">–</div><div class="u">km/h</div></div>
+      <div><div class="v" id="gear">–</div><div class="u">gear</div></div>
+      <div><div class="v" id="rpm" style="font-size:28px">–</div><div class="u">rpm</div></div>
+      <div><div class="v" id="lap" style="font-size:28px">–</div><div class="u">lap</div></div>
+    </div>
+    <div class="times">
+      <div><div class="k">This lap</div><div class="t" id="current">–</div></div>
+      <div><div class="k">Last lap</div><div class="t" id="last">–</div></div>
+      <div><div class="k">Best lap</div><div class="t" id="best">–</div></div>
+      <div><div class="k">Last − best</div><div class="t" id="delta">–</div></div>
+    </div>
+    <div class="pedals">
+      <div><div class="bar"><i id="thr" style="background:var(--throttle)"></i></div><div class="lbl">throttle</div></div>
+      <div><div class="bar"><i id="brk" style="background:var(--brake)"></i></div><div class="lbl">brake</div></div>
+      <div style="flex:1">
+        <canvas id="tyres"></canvas>
+      </div>
+    </div>
+    <p class="help" style="margin-top:6px">Tyres show the slip angle in degrees: the angle between where the
+      tyre points and where it goes. Red tyres are on grass, gravel or sand.</p>
+    <h2 style="margin-top:12px">Lap times</h2>
+    <table><thead><tr><th>Lap</th><th>Time</th><th>To best</th></tr></thead><tbody id="laps"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Grip: how hard the kart is pushed, and in which direction</h2>
+    <p class="help">The white dot is the force on the kart now. Up is accelerating, down is braking,
+      left and right are cornering. The further out the dot is, the more grip you use.
+      The yellow outline is the most grip you used in each direction this session: that is your
+      limit so far. Space between the dot and the yellow line is grip you did not use.</p>
+    <canvas id="grip"></canvas>
+    <div id="gripText"></div>
+  </section>
+
+  <section>
+    <h2>Track map</h2>
+    <p class="help">Your last full lap, coloured by speed (blue is slow, red is fast).
+      The white line is the lap you drive now.</p>
+    <canvas id="map"></canvas>
+    <h2 style="margin-top:12px">Last 20 seconds</h2>
+    <p class="help">White is speed. Green is throttle, red is brake.</p>
+    <canvas id="trace" height="140"></canvas>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const TRAIL_SECS = 3, TRACE_SECS = 20, G_MAX = 2;
+let latest = null, lastLap = [], currentLap = [], mapVersion = -1;
+const trail = [], trace = [];
+
+function fmt(t) {
+  if (t == null || !(t > 0)) return "–";
+  const m = Math.floor(t / 60), s = t - 60 * m;
+  return (m ? m + ":" + s.toFixed(3).padStart(6, "0") : s.toFixed(3));
+}
+
+function fit(canvas, ratio) {
+  const w = canvas.clientWidth, h = ratio ? w * ratio : canvas.clientHeight || +canvas.getAttribute("height") || 110;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    canvas.style.height = h + "px";
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return [ctx, w, h];
+}
+
+function speedColour(kmh, lo, hi) {
+  const f = Math.max(0, Math.min(1, (kmh - lo) / Math.max(1, hi - lo)));
+  return `hsl(${240 - 240 * f}, 85%, 55%)`;
+}
+
+function drawGrip() {
+  const [c, w, h] = fit($("grip"), 1);
+  const cx = w / 2, cy = h / 2, r = Math.min(w, h) / 2 - 26, k = r / G_MAX;
+  c.strokeStyle = "#2a2f3a"; c.fillStyle = "#8a90a0"; c.font = "11px system-ui"; c.lineWidth = 1;
+  for (const g of [0.5, 1, 1.5, 2]) {
+    c.beginPath(); c.arc(cx, cy, g * k, 0, 2 * Math.PI); c.stroke();
+    c.fillText(g + " g", cx + g * k * 0.71 + 3, cy + g * k * 0.71 + 12);
+  }
+  c.beginPath(); c.moveTo(cx - r, cy); c.lineTo(cx + r, cy); c.moveTo(cx, cy - r); c.lineTo(cx, cy + r); c.stroke();
+  c.textAlign = "center";
+  c.fillText("accelerating ↑", cx, 12); c.fillText("braking ↓", cx, h - 4);
+  c.textAlign = "left"; c.fillText("turning left", 2, cy - 6);
+  c.textAlign = "right"; c.fillText("turning right", w - 2, cy - 6);
+  c.textAlign = "left";
+  const env = latest && latest.envelope;
+  const seen = env ? env.map((g, i) => [g, (i + 0.5) / env.length * 2 * Math.PI]).filter(p => p[0] > 0.05) : [];
+  if (seen.length >= 3) {
+    c.beginPath();
+    seen.forEach(([g, a], i) => {
+      const x = cx + Math.cos(a) * g * k, y = cy - Math.sin(a) * g * k;
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    });
+    c.closePath(); c.strokeStyle = "#f5b83d"; c.lineWidth = 2; c.stroke();
+    c.fillStyle = "rgba(245,184,61,0.06)"; c.fill();
+  }
+  const now = performance.now() / 1000;
+  for (const p of trail) {
+    const age = now - p.t; if (age > TRAIL_SECS) continue;
+    c.fillStyle = `rgba(255,255,255,${0.5 * (1 - age / TRAIL_SECS)})`;
+    c.beginPath(); c.arc(cx + p.x * k, cy - p.y * k, 2.5, 0, 2 * Math.PI); c.fill();
+  }
+  const g = latest && latest.g;
+  if (g && g[0] != null && g[1] != null) {
+    c.fillStyle = "#fff"; c.beginPath(); c.arc(cx + g[0] * k, cy - g[1] * k, 7, 0, 2 * Math.PI); c.fill();
+    const total = Math.hypot(g[0], g[1]);
+    let text = `Now: ${total.toFixed(2)} g`;
+    if (env && total > 0.15) {
+      const a = (Math.atan2(g[1], g[0]) + 2 * Math.PI) % (2 * Math.PI);
+      const best = env[Math.min(env.length - 1, Math.floor(a / (2 * Math.PI) * env.length))];
+      if (best > 0) text += ` — ${Math.round(100 * total / best)} % of your best in this direction`;
+    }
+    $("gripText").textContent = text;
+  } else {
+    $("gripText").textContent = "";
+  }
+}
+
+function drawMap() {
+  const [c, w, h] = fit($("map"), 0.75);
+  const last = lastLap, cur = currentLap;
+  const pts = last.length ? last : cur;
+  if (pts.length < 2) {
+    c.fillStyle = "#8a90a0"; c.fillText("The map appears after the first full lap.", 10, 20); return;
+  }
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, lo = Infinity, hi = -Infinity;
+  for (const p of last.concat(cur)) {
+    x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
+  }
+  for (const p of last) { lo = Math.min(lo, p[2]); hi = Math.max(hi, p[2]); }
+  const s = Math.min((w - 20) / Math.max(1, x1 - x0), (h - 20) / Math.max(1, y1 - y0));
+  const X = x => 10 + (x - x0) * s + ((w - 20) - (x1 - x0) * s) / 2;
+  const Y = y => 10 + (y - y0) * s + ((h - 20) - (y1 - y0) * s) / 2;
+  c.lineWidth = 5; c.lineCap = "round";
+  for (let i = 1; i < last.length; i++) {
+    c.strokeStyle = speedColour(last[i][2], lo, hi);
+    c.beginPath(); c.moveTo(X(last[i - 1][0]), Y(last[i - 1][1])); c.lineTo(X(last[i][0]), Y(last[i][1])); c.stroke();
+  }
+  c.lineWidth = 1.5; c.strokeStyle = "rgba(255,255,255,0.8)"; c.beginPath();
+  cur.forEach((p, i) => i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.stroke();
+  if (cur.length) {
+    const p = cur[cur.length - 1];
+    c.fillStyle = "#fff"; c.beginPath(); c.arc(X(p[0]), Y(p[1]), 6, 0, 2 * Math.PI); c.fill();
+  }
+  if (last.length) {
+    c.fillStyle = "#8a90a0"; c.font = "11px system-ui";
+    c.fillText(`${Math.round(lo)}–${Math.round(hi)} km/h`, 8, h - 6);
+  }
+}
+
+function drawTrace() {
+  const [c, w, h] = fit($("trace"));
+  const now = performance.now() / 1000, X = t => w - (now - t) / TRACE_SECS * w;
+  const top = Math.max(60, ...trace.map(p => p.speed || 0)) * 1.1;
+  const area = (key, colour) => {
+    c.fillStyle = colour; c.beginPath(); c.moveTo(X(trace[0].t), h);
+    for (const p of trace) c.lineTo(X(p.t), h - (p[key] || 0) * h * 0.35);
+    c.lineTo(X(trace[trace.length - 1].t), h); c.closePath(); c.fill();
+  };
+  if (trace.length < 2) return;
+  area("throttle", "rgba(62,207,110,0.45)");
+  area("brake", "rgba(255,90,82,0.6)");
+  c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath();
+  trace.forEach((p, i) => { const y = h - (p.speed || 0) / top * h; i ? c.lineTo(X(p.t), y) : c.moveTo(X(p.t), y); });
+  c.stroke();
+}
+
+function drawTyres(slip, off) {
+  const [c, w, h] = fit($("tyres"));
+  const order = [[0, 1], [0, 0], [1, 0], [1, 1]];
+  const bw = 34, bh = 40, gx = Math.min(140, w - 2 * bw - 10), x0 = (w - gx - 2 * bw) / 2;
+  c.font = "12px system-ui"; c.textAlign = "center";
+  (slip || []).slice(0, 4).forEach((s, i) => {
+    const [col, row] = order[i], x = x0 + col * (gx + bw), y = 6 + row * (bh + 18);
+    const a = Math.abs(s || 0);
+    c.fillStyle = off >= 2 ? "#ff5a52" : `hsl(${Math.max(0, 120 - a * 12)}, 70%, 45%)`;
+    c.fillRect(x, y, bw, bh);
+    c.fillStyle = "#e6e8ee"; c.fillText((s == null ? "–" : a.toFixed(1)) + "°", x + bw / 2, y + bh / 2 + 4);
+  });
+  c.textAlign = "left";
+}
+
+function show(d) {
+  latest = d;
+  const live = d.live && d.speed != null;
+  $("status").textContent = live ? "LIVE" : "waiting for the game";
+  $("status").className = live ? "live" : "idle";
+  $("track").textContent = d.track || "";
+  $("speed").textContent = live ? Math.round(d.speed) : "–";
+  $("gear").textContent = live ? (d.gear || "N") : "–";
+  $("rpm").textContent = live && d.rpm != null ? Math.round(d.rpm) : "–";
+  $("lap").textContent = live ? d.lap : "–";
+  $("current").textContent = live ? fmt(d.current) : "–";
+  $("last").textContent = fmt(d.last);
+  $("best").textContent = fmt(d.best);
+  const delta = d.last > 0 && d.best > 0 ? d.last - d.best : null;
+  $("delta").textContent = delta == null ? "–" : (delta > 0 ? "+" : "") + delta.toFixed(3);
+  $("delta").className = "t " + (delta == null ? "" : delta < 0.0005 ? "good" : "bad");
+  $("thr").style.height = (100 * (live ? d.throttle || 0 : 0)) + "%";
+  $("brk").style.height = (100 * (live ? d.brake || 0 : 0)) + "%";
+  const t = performance.now() / 1000;
+  if (live && d.g) trail.push({ t, x: d.g[0] || 0, y: d.g[1] || 0 });
+  if (live) trace.push({ t, speed: d.speed, throttle: d.throttle, brake: d.brake });
+  while (trail.length && t - trail[0].t > TRAIL_SECS) trail.shift();
+  while (trace.length && t - trace[0].t > TRACE_SECS) trace.shift();
+  const laps = d.laps || [], best = Math.min(...laps.filter(v => v > 0));
+  $("laps").innerHTML = laps.map((v, i) => [i, v]).reverse().slice(0, 15).map(([i, v]) =>
+    `<tr><td>${i + 1}</td><td>${fmt(v)}</td><td class="${v - best < 0.0005 ? "good" : ""}">` +
+    `${v - best < 0.0005 ? "best" : "+" + (v - best).toFixed(3)}</td></tr>`).join("");
+  drawTyres(live ? d.slip : null, d.off || 0);
+  if (d.map !== mapVersion) { mapVersion = d.map; currentLap = []; loadMap(); }
+  if (live && d.pos && d.pos[0] != null) {
+    const p = currentLap[currentLap.length - 1];
+    if (!p || Math.hypot(d.pos[0] - p[0], d.pos[1] - p[1]) > 0.5) currentLap.push([d.pos[0], d.pos[1], d.speed]);
+  }
+}
+
+async function loadMap() {
+  try {
+    const m = await (await fetch("live/map", { cache: "no-store" })).json();
+    lastLap = m.last || [];
+    if (m.version === mapVersion) currentLap = (m.current || []).concat(currentLap);
+  } catch (e) {}
+}
+
+function frame() { drawGrip(); drawMap(); drawTrace(); requestAnimationFrame(frame); }
+
+function connect() {
+  const es = new EventSource("live");
+  es.onmessage = ev => { try { show(JSON.parse(ev.data)); } catch (e) { console.warn(e); } };
+  es.onerror = () => { $("status").textContent = "reconnecting…"; $("status").className = "idle"; };
+}
+
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

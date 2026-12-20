@@ -1,15 +1,11 @@
-//! Live Prometheus metrics for `record`, served over plain HTTP from one thread.
+//! Live Prometheus metrics for `record`, and the state behind the live web page.
 //!
 //! Live gauges exist only while a session is open, so Prometheus marks them stale when
 //! driving stops instead of showing the last speed forever.
 
 use crate::frame::{Dash, Frame, Motion};
-use anyhow::{Context, Result};
+use crate::view::View;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const G: f32 = 9.81;
 const WHEELS: [&str; 4] = ["rear_left", "front_left", "front_right", "rear_right"];
@@ -53,6 +49,7 @@ pub struct Metrics {
     live: bool,
     running: Option<LapStats>,
     last_lap: Option<LapStats>,
+    view: View,
 }
 
 fn esc(v: &str) -> String {
@@ -88,6 +85,12 @@ impl Metrics {
             }
             self.dash = Some(d.clone());
         }
+        self.view.update(
+            self.dash.as_ref(),
+            self.motion.as_ref(),
+            frame.motion.as_ref(),
+            gap as f32,
+        );
         if let (Some(d), Some(m)) = (&self.dash, &self.motion) {
             let first = self.running.is_none();
             self.running
@@ -109,6 +112,25 @@ impl Metrics {
         self.dash = None;
         self.motion = None;
         self.running = None;
+        self.view.clear();
+    }
+
+    /// The newest values for the live page, as one JSON object.
+    pub fn live_json(&self) -> String {
+        self.view.json(
+            &self.track,
+            self.live,
+            self.dash.as_ref(),
+            self.motion.as_ref(),
+        )
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    pub fn map_json(&self) -> String {
+        self.view.map_json()
     }
 
     /// Called on every pass of the receive loop, which wakes at least once a second.
@@ -292,39 +314,6 @@ impl Metrics {
         );
         out
     }
-}
-
-fn respond(mut stream: TcpStream, metrics: &Mutex<Metrics>) -> Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    let path = line.split_whitespace().nth(1).unwrap_or("");
-    let (status, body) = {
-        let m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-        match path {
-            "/metrics" => ("200 OK", m.render()),
-            "/healthz" if m.healthy(crate::unix_now()) => ("200 OK", "ok\n".into()),
-            "/healthz" => ("503 Service Unavailable", "receive loop stalled\n".into()),
-            _ => ("404 Not Found", "not found\n".into()),
-        }
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )?;
-    Ok(())
-}
-
-/// Serves `/metrics` and `/healthz` on `bind` from a background thread.
-pub fn serve(bind: &str, metrics: Arc<Mutex<Metrics>>) -> Result<()> {
-    let listener = TcpListener::bind(bind).with_context(|| format!("metrics on {bind}"))?;
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let _ = respond(stream, &metrics);
-        }
-    });
-    Ok(())
 }
 
 #[cfg(test)]

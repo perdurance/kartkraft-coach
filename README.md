@@ -52,6 +52,21 @@ docker run -p 5000:5000/udp -v kartkraft:/data ghcr.io/perdurance/kartkraft-coac
 docker run --rm -v kartkraft:/data ghcr.io/perdurance/kartkraft-coach report /data
 ```
 
+## Live page
+
+With `--metrics`, `record` also serves a live page at `/` on the same port. It updates about
+30 times a second from a Server-Sent Events stream at `/live`, so it shows what Prometheus
+and Grafana cannot: speed, pedals, lap times, tyre slip, a grip circle and a track map.
+
+- **Grip circle.** The dot is the force on the kart now: up is accelerating, down is braking,
+  left and right are cornering. The yellow outline is the most grip used in each direction
+  this session. The space between the dot and the outline is grip left unused.
+- **Track map.** Drawn from the game's world velocity, so it needs one full lap. Each lap
+  starts again at the line, which keeps small drift from adding up.
+
+At most 8 pages can stream at once. Each connection has its own thread, so an open page
+never delays `/metrics` or `/healthz`.
+
 ## Live metrics
 
 With `--metrics`, `record` serves gauges prefixed `kartkraft_` (speed, pedals, steering, g-force
@@ -65,7 +80,7 @@ instead of showing the last speed forever. Prometheus samples; it does not strea
 | Command | What it does |
 |---|---|
 | `record [--bind 0.0.0.0:5000] [--out sessions] [--idle-secs 60]` | Save every packet; a pause of `--idle-secs` closes the session file and the next packet starts a new one. |
-| `record ... --metrics 0.0.0.0:9105` | Also serve live Prometheus metrics on `/metrics` and a health check on `/healthz`. Off by default. |
+| `record ... --metrics 0.0.0.0:9105` | Also serve the live page on `/`, Prometheus metrics on `/metrics` and a health check on `/healthz`. Off by default. |
 | `list [dir]` | List the session files, oldest first. |
 | `report <session or dir> [--out report.md]` | Write the coaching report as Markdown; a folder means its newest session. |
 | `csv <session> --out laps.csv` | Every complete lap, resampled by track position. |
