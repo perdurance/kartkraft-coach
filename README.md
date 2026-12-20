@@ -73,6 +73,20 @@ adds to the same lap list; a different track starts a new one.
   its fastest pass and one change to try there, and gives the limits held so far. Each event
   on `/live` carries a `debrief` version that goes up when a lap completes.
 
+- **Pit wall.** `/live/engineer` reports the newest lap the way an F1 pit wall does: the
+  game's three sector times and about 30 m microsectors coloured purple (best of the session),
+  green (faster than the best lap) or yellow; a theoretical best from the best sectors; each
+  corner split into entry and exit at the best lap's apex, with a trade-off when a faster entry
+  cost the exit; corners whose time moves against the next corner's; the racing line against
+  the fastest pass; and up to four radio messages with a `speech` text for text-to-speech.
+  During a lap, `/live` carries `"pit":{"delta","predicted","micro","n"}`: the gap to the best
+  lap by place on track, the lap time it predicts, and the microsector colours so far.
+
+Laps are compared by place on track, not by share of distance: each lap is resampled at the
+best lap's positions by the nearest point of its path, because lap distance differs by up to
+2 % with the line taken. The paths come from the game's world velocity, which closes to about
+1 m per lap, so line differences under 1.5 m are reported as the same line.
+
 At most 8 pages can stream at once. Each connection has its own thread, so an open page
 never delays `/metrics` or `/healthz`.
 
