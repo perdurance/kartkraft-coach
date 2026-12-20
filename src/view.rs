@@ -8,6 +8,8 @@ const G: f32 = 9.81;
 /// The grip outline keeps the highest g seen in each of this many directions.
 pub const SECTORS: usize = 32;
 const PATH_STEP_SECS: f32 = 0.1;
+/// Time constant of the filter on g before it enters the grip outline; one-frame kerb spikes reach 3 g.
+const G_SMOOTH_SECS: f32 = 0.1;
 const PATH_MAX_POINTS: usize = 20_000;
 
 #[derive(Default)]
@@ -20,6 +22,7 @@ pub struct View {
     last_path: Vec<[f32; 3]>,
     map_version: u64,
     envelope: [f32; SECTORS],
+    smooth_g: Option<(f32, f32)>,
     laps: Vec<f32>,
 }
 
@@ -83,10 +86,15 @@ impl View {
         }
         if let Some(m) = fresh {
             let (lat, lon) = (m.accel_y / G, m.accel_x / G);
-            let g = lat.hypot(lon);
-            if g.is_finite() {
-                let s = &mut self.envelope[sector(lat, lon)];
-                *s = s.max(g);
+            if lat.is_finite() && lon.is_finite() {
+                let k = 1.0 - (-dt.max(0.0) / G_SMOOTH_SECS).exp();
+                let (slat, slon) = match self.smooth_g {
+                    Some((a, b)) => (a + k * (lat - a), b + k * (lon - b)),
+                    None => (lat, lon),
+                };
+                self.smooth_g = Some((slat, slon));
+                let s = &mut self.envelope[sector(slat, slon)];
+                *s = s.max(slat.hypot(slon));
             }
         }
         let Some(m) = motion else { return };

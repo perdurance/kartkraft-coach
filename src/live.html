@@ -102,7 +102,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const TRAIL_SECS = 3, TRACE_SECS = 20, G_MAX = 2;
+const TRAIL_SECS = 3, TRACE_SECS = 20, G_MAX = 2.5;
 let latest = null, lastLap = [], currentLap = [], mapVersion = -1;
 const trail = [], trace = [];
 
@@ -134,7 +134,7 @@ function drawGrip() {
   const [c, w, h] = fit($("grip"), 1);
   const cx = w / 2, cy = h / 2, r = Math.min(w, h) / 2 - 26, k = r / G_MAX;
   c.strokeStyle = "#2a2f3a"; c.fillStyle = "#8a90a0"; c.font = "11px system-ui"; c.lineWidth = 1;
-  for (const g of [0.5, 1, 1.5, 2]) {
+  for (const g of [0.5, 1, 1.5, 2, 2.5]) {
     c.beginPath(); c.arc(cx, cy, g * k, 0, 2 * Math.PI); c.stroke();
     c.fillText(g + " g", cx + g * k * 0.71 + 3, cy + g * k * 0.71 + 12);
   }
@@ -149,7 +149,7 @@ function drawGrip() {
   if (seen.length >= 3) {
     c.beginPath();
     seen.forEach(([g, a], i) => {
-      const x = cx + Math.cos(a) * g * k, y = cy - Math.sin(a) * g * k;
+      const gc = Math.min(g, G_MAX), x = cx + Math.cos(a) * gc * k, y = cy - Math.sin(a) * gc * k;
       i ? c.lineTo(x, y) : c.moveTo(x, y);
     });
     c.closePath(); c.strokeStyle = "#f5b83d"; c.lineWidth = 2; c.stroke();
@@ -253,8 +253,9 @@ function show(d) {
   $("lap").textContent = live ? d.lap : "–";
   $("current").textContent = live ? fmt(d.current) : "–";
   $("last").textContent = fmt(d.last);
-  $("best").textContent = fmt(d.best);
-  const delta = d.last > 0 && d.best > 0 ? d.last - d.best : null;
+  const done = (d.laps || []).filter(v => v > 0), sessionBest = done.length ? Math.min(...done) : null;
+  $("best").textContent = fmt(sessionBest);
+  const delta = d.last > 0 && sessionBest != null ? d.last - sessionBest : null;
   $("delta").textContent = delta == null ? "–" : (delta > 0 ? "+" : "") + delta.toFixed(3);
   $("delta").className = "t " + (delta == null ? "" : delta < 0.0005 ? "good" : "bad");
   $("thr").style.height = (100 * (live ? d.throttle || 0 : 0)) + "%";

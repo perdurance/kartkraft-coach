@@ -21,7 +21,9 @@ export function Hero() {
   const gear = live && finite(d.gear) ? (d.gear === 0 ? "N" : String(d.gear)) : "–";
   const rpm = live && finite(d.rpm) ? d.rpm : null;
   const rpmShare = rpm != null && rpmMax > 0 ? rpm / rpmMax : 0;
-  const delta = d && finite(d.last) && finite(d.best) && d.last > 0 && d.best > 0 ? d.last - d.best : null;
+  const times = (d?.laps ?? []).filter((v): v is number => finite(v) && v > 0);
+  const best = times.length ? Math.min(...times) : null;
+  const delta = d && finite(d.last) && d.last > 0 && best != null ? d.last - best : null;
 
   return (
     <Card className="@container">
@@ -72,7 +74,7 @@ export function Hero() {
         <div className="grid grid-cols-2 gap-2 @md:grid-cols-4">
           <Timer label="This lap" value={live ? lapTime(d.current) : "–"} />
           <Timer label="Last lap" value={lapTime(d?.last)} />
-          <Timer label="Best lap" value={lapTime(d?.best)} className={d?.best ? "text-best" : ""} />
+          <Timer label="Best lap" value={lapTime(best)} className={best != null ? "text-best" : ""} />
           <Timer
             label="Last − best"
             value={delta == null ? "–" : delta < 0.0005 ? "best" : signed(delta)}

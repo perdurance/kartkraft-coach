@@ -6,8 +6,8 @@ import { finite, TRAIL_SECS, type LiveEvent } from "@/lib/telemetry";
 import { canvasFont, useCanvas, type Draw } from "./use-canvas";
 import { useTelemetry } from "./telemetry-context";
 
-const G_MAX = 2;
-const RINGS = [0.5, 1, 1.5, 2];
+const G_MAX = 2.5;
+const RINGS = [0.5, 1, 1.5, 2, 2.5];
 const MARGIN = 30;
 const TAU = 2 * Math.PI;
 
@@ -58,7 +58,8 @@ const drawGrip: Draw = (c, w, h, store) => {
   if (seen.length >= 3) {
     c.beginPath();
     seen.forEach(([g, a], i) => {
-      const [x, y] = at(Math.cos(a) * g, Math.sin(a) * g);
+      const gc = Math.min(g, G_MAX);
+      const [x, y] = at(Math.cos(a) * gc, Math.sin(a) * gc);
       if (i) c.lineTo(x, y);
       else c.moveTo(x, y);
     });

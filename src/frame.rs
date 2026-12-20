@@ -137,8 +137,9 @@ impl Surface {
     }
 
     /// True for surfaces outside the track limits.
+    /// `Tyre` is left out: the game sends it for every wheel on asphalt (seen at Genk, December 2026).
     pub fn is_off_track(self) -> bool {
-        matches!(self, Self::Grass | Self::Gravel | Self::Sand | Self::Tyre)
+        matches!(self, Self::Grass | Self::Gravel | Self::Sand)
     }
 }
 
