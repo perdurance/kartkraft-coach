@@ -83,6 +83,16 @@ read-only root filesystem, mount writable volumes on `/tmp` and `/app/.next/cach
 cd web && pnpm install && RECORDER_URL=http://127.0.0.1:9105 pnpm dev
 ```
 
+`/history` lists the tracks with saved laps; `/history/<track>` shows the best lap of each
+session, every lap, and two laps compared (`?a=<lap id>&b=<lap id>`). The pages read
+`/api/history/*`, which passes the recorder's `/history/*` answers through. To work on the
+pages without the game or a database, run the stand-in recorder:
+
+```sh
+cd web && node scripts/mock-recorder.mjs --port 9106   # --no-db or --empty for the empty states
+RECORDER_URL=http://127.0.0.1:9106 pnpm dev
+```
+
 ## Lap history
 
 Set `DATABASE_URL` (for example
