@@ -1,3 +1,5 @@
+import type { Debrief } from "./debrief";
+
 /** One Server-Sent Event from the recorder. Non-finite numbers arrive as `null`. */
 export type LiveEvent = {
   live: boolean;
@@ -7,6 +9,8 @@ export type LiveEvent = {
   envelope: (number | null)[];
   laps: (number | null)[];
   map: number;
+  /** Goes up when a lap completes; then `/api/debrief` has new content. */
+  debrief?: number;
   speed?: number | null;
   rpm?: number | null;
   gear?: number | null;
@@ -37,6 +41,7 @@ export type Snapshot = {
   /** Speed and pedals of the last 20 s, at most 10 points a second, `t` in seconds before now. */
   trace: TracePoint[];
   rpmMax: number;
+  debrief: Debrief | null;
 };
 
 export const TRAIL_SECS = 3;
@@ -60,6 +65,9 @@ export class TelemetryStore {
   lastLap: MapPoint[] = [];
   currentLap: MapPoint[] = [];
   mapVersion = -1;
+  debrief: Debrief | null = null;
+  private debriefVersion = -1;
+  private debriefRequest = 0;
   rpmMax = 0;
   /** While paused, the time the 20 s trace is drawn up to, so it stays still instead of scrolling away. */
   private frozenAt: number | null = null;
@@ -70,7 +78,7 @@ export class TelemetryStore {
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<() => void>();
-  private snapshot: Snapshot = { status: "connecting", event: null, trace: [], rpmMax: 0 };
+  private snapshot: Snapshot = { status: "connecting", event: null, trace: [], rpmMax: 0, debrief: null };
   private mapRequest = 0;
 
   subscribe = (listener: () => void) => {
@@ -155,6 +163,10 @@ export class TelemetryStore {
       this.currentLap = [];
       void this.loadMap(d.map);
     }
+    if (d.debrief != null && d.debrief !== this.debriefVersion) {
+      this.debriefVersion = d.debrief;
+      void this.loadDebrief();
+    }
     const [px, py] = d.pos ?? [null, null];
     if (driving && finite(px) && finite(py)) {
       const p = this.currentLap[this.currentLap.length - 1];
@@ -178,6 +190,20 @@ export class TelemetryStore {
     }
   }
 
+  private async loadDebrief() {
+    const request = ++this.debriefRequest;
+    try {
+      const response = await fetch("/api/debrief", { cache: "no-store" });
+      if (!response.ok) throw new Error(`debrief ${response.status}`);
+      const debrief = (await response.json()) as Debrief;
+      if (request !== this.debriefRequest) return;
+      this.debrief = debrief;
+      this.scheduleNotify();
+    } catch {
+      if (request === this.debriefRequest) setTimeout(() => (this.debriefVersion = -1), 2000);
+    }
+  }
+
   private setStatus(status: Status) {
     if (this.status === status) return;
     this.status = status;
@@ -194,6 +220,7 @@ export class TelemetryStore {
         event: this.latest,
         trace: this.trace.map((p) => ({ ...p, t: p.t - now })),
         rpmMax: this.rpmMax,
+        debrief: this.debrief,
       };
       for (const l of this.listeners) l();
     }, SNAPSHOT_MS);

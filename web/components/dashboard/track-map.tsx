@@ -3,7 +3,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { C, ramp, SPEED_GRADIENT, SPEED_STOPS } from "@/lib/colours";
 import type { MapPoint } from "@/lib/telemetry";
-import { useCanvas, type Draw } from "./use-canvas";
+import { canvasFont, useCanvas, type Draw } from "./use-canvas";
 import { useTelemetry, useTelemetryStore } from "./telemetry-context";
 
 const PAD = 18;
@@ -17,6 +17,17 @@ function speedRange(points: MapPoint[]): [number, number] {
     hi = Math.max(hi, p[2]);
   }
   return [lo, hi];
+}
+
+/** The point at share `frac` of the path's length; the debrief places corners this way, not by x and y. */
+function along(points: MapPoint[], frac: number): MapPoint {
+  const cum = [0];
+  for (let i = 1; i < points.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+  }
+  const target = Math.max(0, Math.min(1, frac)) * cum[cum.length - 1];
+  const i = Math.max(1, cum.findIndex((d) => d >= target));
+  return points[Math.min(i, points.length - 1)];
 }
 
 /** Draws x to the right and y down, unflipped, so the track keeps the game's handedness. */
@@ -69,6 +80,25 @@ const drawMap: Draw = (c, w, h, store) => {
     c.fillStyle = C.ink;
     c.fillRect(-2, -10, 4, 20);
     c.restore();
+  }
+
+  const corners = store.debrief?.corners ?? [];
+  if (last.length >= 2 && corners.length) {
+    c.font = canvasFont(11, 700);
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    for (const k of corners) {
+      const [px, py] = along(last, k.frac);
+      c.fillStyle = C.card;
+      c.beginPath();
+      c.arc(X(px), Y(py), 10, 0, TAU);
+      c.fill();
+      c.strokeStyle = C.ink;
+      c.lineWidth = 1.5;
+      c.stroke();
+      c.fillStyle = C.ink;
+      c.fillText(String(k.n), X(px), Y(py) + 0.5);
+    }
   }
 
   if (cur.length >= 2) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { DebriefCard } from "./debrief";
 import { GripCircle } from "./grip-circle";
 import { Header } from "./header";
 import { Hero } from "./hero";
@@ -24,7 +25,7 @@ export function Dashboard() {
           <div className="order-3">
             <Inputs />
           </div>
-          <div className="order-6">
+          <div className="order-7">
             <Tyres />
           </div>
         </div>
@@ -32,7 +33,7 @@ export function Dashboard() {
           <div className="order-2">
             <GripCircle />
           </div>
-          <div className="order-5">
+          <div className="order-6">
             <TraceChart />
           </div>
         </div>
@@ -40,7 +41,10 @@ export function Dashboard() {
           <div className="order-4">
             <TrackMap />
           </div>
-          <div className="order-7">
+          <div className="order-5">
+            <DebriefCard />
+          </div>
+          <div className="order-8">
             <Laps />
           </div>
         </div>

@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore } 
 import { TelemetryStore, type Snapshot } from "@/lib/telemetry";
 
 const StoreContext = createContext<TelemetryStore | null>(null);
-const EMPTY: Snapshot = { status: "connecting", event: null, trace: [], rpmMax: 0 };
+const EMPTY: Snapshot = { status: "connecting", event: null, trace: [], rpmMax: 0, debrief: null };
 
 /** Opens the one live stream of the page and shares it with every panel. */
 export function TelemetryProvider({ children }: { children: React.ReactNode }) {
