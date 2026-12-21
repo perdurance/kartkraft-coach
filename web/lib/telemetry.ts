@@ -26,7 +26,12 @@ export type LiveEvent = {
   slip?: (number | null)[];
   off?: number;
   pos?: [number | null, number | null];
+  /** The pit wall's live timing: delta to the best lap (s, negative is faster), predicted lap time, and microsector colours so far. */
+  pit?: LivePit;
 };
+
+/** `micro` holds one character per completed microsector: `p` purple, `g` green, `y` yellow, `n` no comparison. */
+export type LivePit = { delta: number | null; predicted: number | null; micro: string; n: number };
 
 export type Status = "connecting" | "live" | "paused" | "idle" | "reconnecting";
 
