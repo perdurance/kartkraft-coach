@@ -67,8 +67,8 @@ export function TelemetryOverlay() {
 
   const marks = (top: boolean) => (
     <>
-      {corners.map((c) =>
-        c.n % 2 ? (
+      {corners.map((c, i) =>
+        i % 2 === 0 ? (
           <ReferenceArea key={`a${c.n}`} x1={c.start * len} x2={c.end * len} fill={PW.ink} fillOpacity={0.035} stroke="none" ifOverflow="hidden" />
         ) : null,
       )}

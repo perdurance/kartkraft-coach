@@ -1,6 +1,7 @@
 //! Compares laps by position on track and writes a coaching report in Markdown.
 
 use crate::laps::Lap;
+use crate::turns;
 use std::fmt::Write;
 
 pub const BINS: usize = 500;
@@ -327,6 +328,11 @@ fn argmin(v: &[f32], a: usize, b: usize) -> usize {
 /// Spans run from one speed peak to the next, so the spans cover the whole lap.
 #[derive(Clone, Debug)]
 pub struct Corner {
+    /// The circuit's turn number at the apex, or a plain count on an unknown circuit.
+    pub number: usize,
+    /// First and last turn in the span, which also holds flat-out turns with no speed minimum.
+    pub first: usize,
+    pub last: usize,
     pub apex: usize,
     pub start: usize,
     pub end: usize,
@@ -368,6 +374,9 @@ pub fn corners(reference: &Trace) -> Vec<Corner> {
         .iter()
         .enumerate()
         .map(|(k, &apex)| Corner {
+            number: k + 1,
+            first: k + 1,
+            last: k + 1,
             apex,
             start: bounds[k],
             end: bounds[k + 1],
@@ -465,7 +474,8 @@ impl Analysis {
     pub fn new(traces: &[Trace]) -> Option<Self> {
         let best = (0..traces.len()).min_by(|&a, &b| traces[a].time.total_cmp(&traces[b].time))?;
         let metres_per_bin = traces[best].length_m / (BINS - 1) as f32;
-        let corners = corners(&traces[best]);
+        let mut corners = corners(&traces[best]);
+        turns::number(&traces[best], &mut corners);
         let aligned: Vec<Trace> = traces
             .iter()
             .enumerate()
@@ -560,7 +570,7 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
         out,
         "\n## Corners on your best lap\n\nA corner runs from one speed peak to the next. \"Brake point\" is where you braked or lifted, in metres before the slowest point.\n\n| # | At | Min speed | Brake point | Full throttle | Peak g |\n|---:|---:|---:|---:|---:|---:|"
     );
-    for (k, (c, p)) in corners.iter().zip(passes).enumerate() {
+    for (c, p) in corners.iter().zip(passes) {
         let b = &p[a.best];
         let brake = match (b.brake_before_m, b.brake_used) {
             (Some(m), true) => format!("brake {m:.0} m"),
@@ -570,7 +580,7 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
         let _ = writeln!(
             out,
             "| {} | {:.0} m | {:.0} km/h | {} | {} after | {:.2} |",
-            k + 1,
+            c.number,
             c.apex as f32 * metres_per_bin,
             kmh(b.min_speed),
             brake,
@@ -580,8 +590,8 @@ pub fn report(laps: &[Lap], track: Option<&str>) -> String {
     }
 
     if traces.len() > 1 {
-        coaching(&mut out, passes);
-        limits(&mut out, passes);
+        coaching(&mut out, &a);
+        limits(&mut out, &a);
     } else {
         let _ = writeln!(out, "\nDrive more laps to compare corners between laps.");
     }
@@ -596,7 +606,8 @@ fn mean(v: &[f32]) -> f32 {
     }
 }
 
-fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
+fn coaching(out: &mut String, a: &Analysis) {
+    let passes = &a.passes;
     let mut losses: Vec<(usize, f32)> = passes
         .iter()
         .enumerate()
@@ -620,10 +631,7 @@ fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
         let _ = writeln!(
             out,
             "### Corner {} — {:.3} s per lap to gain on average\n\n| | Fastest pass (lap {}) | Slowest pass (lap {}) |\n|---|---:|---:|",
-            k + 1,
-            loss,
-            fastest.lap,
-            slowest.lap
+            a.corners[k].number, loss, fastest.lap, slowest.lap
         );
         let _ = writeln!(
             out,
@@ -651,7 +659,8 @@ fn coaching(out: &mut String, passes: &[Vec<Pass>]) {
     }
 }
 
-fn limits(out: &mut String, passes: &[Vec<Pass>]) {
+fn limits(out: &mut String, a: &Analysis) {
+    let passes = &a.passes;
     let _ = writeln!(
         out,
         "## How close to the limit\n\nGrip used: your median peak g in the corner, averaged over about 12 m so that kerb bumps do not count, as a percentage of the highest peak g you reached there in any lap. Under about 90 % means grip is left unused. Slip angles are in degrees, front and rear axle, near the apex. Rear much higher than front means oversteer; front higher means understeer.\n\n| # | Grip used | Best peak g | Slip front | Slip rear | Laps off track |\n|---:|---:|---:|---:|---:|---:|"
@@ -667,7 +676,7 @@ fn limits(out: &mut String, passes: &[Vec<Pass>]) {
         let _ = writeln!(
             out,
             "| {} | {:.0} % | {:.2} | {:.1}° | {:.1}° | {} |",
-            k + 1,
+            a.corners[k].number,
             used,
             best_g,
             median(p.iter().map(|x| x.slip_front).collect()),

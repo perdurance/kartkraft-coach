@@ -86,7 +86,7 @@ function drawPitMap(report: EngineerReport | null): Draw {
     });
 
     c.font = canvasFont(14, 800);
-    for (const corner of report.corners ?? []) {
+    for (const corner of report.turns?.length ? report.turns : (report.corners ?? [])) {
       const p = pointAt(report, v, corner.frac);
       const side = corner.dir === "right" ? 1 : -1;
       const [lx, ly] = [p.x + side * p.dy * 28, p.y - side * p.dx * 28];

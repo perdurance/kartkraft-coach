@@ -4,6 +4,7 @@
 
 use crate::analysis::{Analysis, BINS, Corner, Pass, Trace, nearest_from, refine};
 use crate::frame::{Dash, Motion};
+use crate::turns;
 use crate::view::{num, string};
 use std::fmt::Write as _;
 
@@ -590,6 +591,17 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
     let mut linked_note: Option<(usize, String, String)> = None;
     let mut corner_gaps: Vec<(usize, f32, Vec<String>)> = Vec::new();
     let mut tradeoffs: Vec<(usize, String, String)> = Vec::new();
+    o.push_str(",\"turns\":[");
+    for (i, u) in turns::of(best).iter().enumerate() {
+        let sep = if i > 0 { "," } else { "" };
+        let dir = if u.right { "right" } else { "left" };
+        let _ = write!(
+            o,
+            "{sep}{{\"n\":{},\"dir\":\"{dir}\",\"frac\":{}}}",
+            u.number, u.at
+        );
+    }
+    o.push(']');
     o.push_str(",\"corners\":[");
     for (k, (c, p)) in a.corners.iter().zip(&a.passes).enumerate() {
         let f = argmin(&p.iter().map(|x| x.time).collect::<Vec<_>>());
@@ -604,7 +616,11 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         if k > 0 {
             o.push(',');
         }
-        let _ = write!(o, "{{\"n\":{},\"dir\":\"{turn}\",\"frac\":", k + 1);
+        let _ = write!(
+            o,
+            "{{\"n\":{},\"from\":{},\"to\":{},\"dir\":\"{turn}\",\"frac\":",
+            c.number, c.first, c.last
+        );
         num(&mut o, c.apex as f32 / (BINS - 1) as f32);
         o.push_str(",\"start\":");
         num(&mut o, c.start as f32 / (BINS - 1) as f32);
@@ -661,25 +677,22 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         o.push_str(",\"linked\":");
         match linked[k] {
             Some(rv) => {
+                let next = a.corners[k + 1].number;
                 let text = format!(
                     "T{} and T{} are linked: time won in T{} has come back as a loss in T{} (r = {rv:.2}). Work on the pair, not T{} alone.",
-                    k + 1,
-                    k + 2,
-                    k + 1,
-                    k + 2,
-                    k + 1
+                    c.number, next, c.number, next, c.number
                 );
-                let _ = write!(o, "{{\"next\":{},\"r\":", k + 2);
+                let _ = write!(o, "{{\"next\":{next},\"r\":");
                 num(&mut o, rv);
                 o.push_str(",\"text\":");
                 string(&mut o, &text);
                 o.push('}');
                 let speech = format!(
                     "Turns {} and {} are linked. Time you win in {} you give back in {}.",
-                    say_int(k as u32 + 1),
-                    say_int(k as u32 + 2),
-                    say_int(k as u32 + 1),
-                    say_int(k as u32 + 2)
+                    say_int(c.number as u32),
+                    say_int(next as u32),
+                    say_int(c.number as u32),
+                    say_int(next as u32)
                 );
                 if linked_note.is_none() {
                     linked_note = Some((k, text, speech));
@@ -692,13 +705,11 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
             let (de, dx) = (ph[last].entry - ph[r].entry, ph[last].exit - ph[r].exit);
             let text = format!(
                 "T{}: you gained {:.2} s on entry but lost {:.2} s on exit. Slow in, fast out.",
-                k + 1,
-                -de,
-                dx
+                c.number, -de, dx
             );
             let speech = format!(
                 "Turn {}. Faster in, but you lost it on the exit. Slow in, fast out.",
-                say_int(k as u32 + 1)
+                say_int(c.number as u32)
             );
             let _ = write!(o, "{{\"kind\":\"this_lap\",\"entry\":");
             num(&mut o, de);
@@ -711,7 +722,7 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         } else if let Some(rv) = pattern.filter(|&v| v < PATTERN_R) {
             let text = format!(
                 "T{}: on your laps, a faster entry has meant a slower exit (r = {rv:.2}). Protect the exit.",
-                k + 1
+                c.number
             );
             let _ = write!(o, "{{\"kind\":\"pattern\",\"r\":");
             num(&mut o, rv);
@@ -720,7 +731,7 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
             o.push('}');
             let speech = format!(
                 "Turn {}. A faster entry keeps costing you the exit. Protect the exit.",
-                say_int(k as u32 + 1)
+                say_int(c.number as u32)
             );
             tradeoffs.push((k, text, speech));
         } else {
@@ -828,11 +839,15 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
                 .unwrap_or_else(|| "same inputs, look at the line".into());
             messages.push(Message {
                 kind: "loss",
-                corner: Some(*k + 1),
-                text: format!("T{}: lost {g:.2} s. {}.", k + 1, capital(&reason)),
+                corner: Some(a.corners[*k].number),
+                text: format!(
+                    "T{}: lost {g:.2} s. {}.",
+                    a.corners[*k].number,
+                    capital(&reason)
+                ),
                 speech: format!(
                     "Turn {}. Lost {}. {}.",
-                    say_int(*k as u32 + 1),
+                    say_int(a.corners[*k].number as u32),
                     say_gap(*g).trim_start_matches("plus "),
                     spoken(&reason)
                 ),
@@ -858,11 +873,11 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
             });
             messages.push(Message {
                 kind: "gain",
-                corner: Some(*k + 1),
-                text: format!("T{}: gained {:.2} s{detail}.", k + 1, -g),
+                corner: Some(a.corners[*k].number),
+                text: format!("T{}: gained {:.2} s{detail}.", a.corners[*k].number, -g),
                 speech: format!(
                     "Good turn {}. Gained {}.{}",
-                    say_int(*k as u32 + 1),
+                    say_int(a.corners[*k].number as u32),
                     say_gap(-*g).trim_start_matches("plus "),
                     worked.map_or(String::new(), |w| format!(" {}.", capital(&w)))
                 ),
@@ -872,7 +887,7 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
     if let Some((k, text, speech)) = tradeoffs.into_iter().next().or(linked_note) {
         messages.push(Message {
             kind: "tradeoff",
-            corner: Some(k + 1),
+            corner: Some(a.corners[k].number),
             text,
             speech,
         });
@@ -1093,7 +1108,14 @@ mod tests {
             .map(|v| v.as_f64().unwrap())
             .sum();
         assert!((sectors - 63.884).abs() < 0.01, "{sectors}");
-        assert_eq!(j["corners"].as_array().unwrap().len(), 6);
+        let numbers = |key: &str| -> Vec<u64> {
+            let c = j["corners"].as_array().unwrap();
+            c.iter().map(|c| c[key].as_u64().unwrap()).collect()
+        };
+        assert_eq!(numbers("n"), [1, 5, 6, 10, 11, 13]);
+        assert_eq!(numbers("from"), [1, 5, 6, 9, 11, 13]);
+        assert_eq!(numbers("to"), [4, 5, 8, 10, 12, 13]);
+        assert_eq!(j["turns"].as_array().unwrap().len(), 13);
         assert!(j["radio"].as_array().unwrap().len() >= 2);
         assert!(
             j["radio"][0]["speech"]
@@ -1101,6 +1123,13 @@ mod tests {
                 .unwrap()
                 .contains("One oh three point nine")
         );
+    }
+
+    #[test]
+    fn every_lap_at_genk_is_recognised() {
+        for t in traces() {
+            assert_eq!(turns::of(&t).len(), 13, "lap {}", t.number);
+        }
     }
 
     #[test]

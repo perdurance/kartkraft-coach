@@ -99,6 +99,11 @@ function CornerCard({ c, scale, worst }: { c: Corner; scale: number; worst: bool
           <span className={cn(FIG, "text-5xl leading-none")}>T{c.n}</span>
           <span className="flex flex-col">
             <Label>{c.dir === "left" ? "Left" : "Right"} hand</Label>
+            {c.from != null && c.to != null && c.from < c.to && (
+              <span className="text-xs text-(--pw-dim)">
+                Time covers T{c.from} to T{c.to}
+              </span>
+            )}
             {worst && <span className="text-xs font-bold tracking-[0.12em] text-(--pw-red) uppercase">Biggest loss</span>}
           </span>
         </div>

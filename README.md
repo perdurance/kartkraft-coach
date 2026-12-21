@@ -82,6 +82,11 @@ adds to the same lap list; a different track starts a new one.
   During a lap, `/live` carries `"pit":{"delta","predicted","micro","n"}`: the gap to the best
   lap by place on track, the lap time it predicts, and the microsector colours so far.
 
+Corners carry the circuit's own turn numbers where `src/turns.rs` knows them. At Genk there are
+13 turns but only six slow points on the best lap, so a corner is named after the turn at its
+slowest point and says which turns its time covers. The circuit is recognised by its length and
+the direction of each turn; on any other track corners are counted from 1.
+
 Laps are compared by place on track, not by share of distance: each lap is resampled at the
 best lap's positions by the nearest point of its path, because lap distance differs by up to
 2 % with the line taken. The paths come from the game's world velocity, which closes to about

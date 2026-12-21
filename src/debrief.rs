@@ -61,7 +61,7 @@ fn tip(corner: usize, last: &Pass, fastest: &Pass) -> String {
     let lap = fastest.lap;
     let head = format!(
         "Corner {}: you lost {:.2} s to your pass on lap {lap}.",
-        corner + 1,
+        corner,
         last.time - fastest.time
     );
     let body = match (last.brake_before_m, fastest.brake_before_m) {
@@ -167,7 +167,7 @@ pub fn json(traces: &[Trace], version: u64) -> String {
         if k > 0 {
             o.push(',');
         }
-        let _ = write!(o, "{{\"n\":{},\"at_m\":", k + 1);
+        let _ = write!(o, "{{\"n\":{},\"at_m\":", c.number);
         num(&mut o, c.apex as f32 * a.metres_per_bin);
         o.push_str(",\"frac\":");
         num(&mut o, c.apex as f32 / (crate::analysis::BINS - 1) as f32);
@@ -191,8 +191,8 @@ pub fn json(traces: &[Trace], version: u64) -> String {
                 .iter()
                 .min_by(|x, y| x.time.total_cmp(&y.time))
                 .unwrap_or(&p[a.best]);
-            let _ = write!(o, "{{\"corner\":{},\"text\":", k + 1);
-            string(&mut o, &tip(k, &p[last], fastest));
+            let _ = write!(o, "{{\"corner\":{},\"text\":", a.corners[k].number);
+            string(&mut o, &tip(a.corners[k].number, &p[last], fastest));
             o.push('}');
         }
         None => o.push_str("null"),

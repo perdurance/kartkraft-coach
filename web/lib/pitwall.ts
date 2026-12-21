@@ -50,8 +50,14 @@ export type RacingLine = {
   last: [number, number][];
 };
 
+/** A real turn of a known circuit; flat-out turns are here but have no `Corner` of their own. */
+export type Turn = { n: number; dir: "left" | "right"; frac: number };
+
 export type Corner = {
   n: number;
+  /** First and last turn whose time counts in this corner. */
+  from?: number;
+  to?: number;
   dir: "left" | "right";
   frac: number;
   start: number;
@@ -88,6 +94,8 @@ export type EngineerReport = {
   session_micro?: number[];
   session_sectors?: number[];
   traces?: { pos: number[]; last: Channel; reference: Channel; delta: number[] };
+  /** Empty on a circuit whose turn numbers are not known. */
+  turns?: Turn[];
   corners?: Corner[];
   radio?: RadioMessage[];
 };
