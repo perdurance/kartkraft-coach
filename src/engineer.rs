@@ -13,6 +13,12 @@ const MICRO_M: f32 = 30.0;
 const NOISE_S: f32 = 0.03;
 /// Line offsets smaller than this are inside the error of the integrated path (about 1 m a lap).
 const LINE_M: f32 = 1.5;
+/// A trade-off on one lap: entry and exit gaps of at least `TRADE_MIN_S`, an exit loss
+/// under `TRADE_MAX_S` (more is a slide or a spin, not a choice), and an apex speed no more
+/// than `TRADE_APEX_KMH` below the reference (much less means over-slowing, not over-driving).
+const TRADE_MIN_S: f32 = 0.05;
+const TRADE_MAX_S: f32 = 1.0;
+const TRADE_APEX_KMH: f32 = 2.0;
 const PATTERN_MIN_LAPS: usize = 5;
 const PATTERN_R: f32 = -0.4;
 /// Laps slower than the best by more than this share (a spin, a stop) stay out of patterns.
@@ -642,8 +648,9 @@ pub fn report(traces: &[Trace], version: u64) -> Report {
         corner_gaps.push((k, gain, why));
 
         let this_lap = r != last
-            && ph[last].entry - ph[r].entry < -NOISE_S
-            && ph[last].exit - ph[r].exit > NOISE_S;
+            && ph[last].entry - ph[r].entry < -TRADE_MIN_S
+            && (TRADE_MIN_S..TRADE_MAX_S).contains(&(ph[last].exit - ph[r].exit))
+            && kmh(p[last].min_speed - p[r].min_speed) > -TRADE_APEX_KMH;
         let pattern = if clean.len() >= PATTERN_MIN_LAPS {
             let e: Vec<f32> = clean.iter().map(|&i| ph[i].entry).collect();
             let x: Vec<f32> = clean.iter().map(|&i| ph[i].exit).collect();
